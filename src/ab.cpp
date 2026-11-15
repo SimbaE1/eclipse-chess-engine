@@ -415,10 +415,10 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
         const unsigned wdl = syzygy::probe_wdl(pos);
         if (wdl != syzygy::kTbFailed) {
             Score tb_score;
-            if      (wdl == syzygy::kTbWin)          tb_score =  kMateScore - 1 - ply;
+            if      (wdl == syzygy::kTbWin)          tb_score =  kTbWinScore - ply;
             else if (wdl == syzygy::kTbCursedWin)    tb_score =  2;
             else if (wdl == syzygy::kTbBlessedLoss)  tb_score = -2;
-            else if (wdl == syzygy::kTbLoss)         tb_score = -(kMateScore - 1 - ply);
+            else if (wdl == syzygy::kTbLoss)         tb_score = -(kTbWinScore - ply);
             else                                       tb_score =  kDraw;
             const TTFlag tf = (tb_score >= beta) ? TT_LOWERBOUND
                             : (tb_score <= alpha) ? TT_UPPERBOUND : TT_EXACT;
@@ -1044,7 +1044,7 @@ TacticNode find_tactic_node(Position& pos, int max_depth, std::int64_t time_budg
         // A swing into mate/tablebase territory (|score| >= kMateInMaxPly) is
         // the common endgame case: the search/TB reveals the position as
         // decisively won or lost a few plies deep. There the exact magnitude
-        // (mate distance, or kMateScore-1-ply from a TB probe) drifts by far
+        // (mate distance, or kTbWinScore-ply from a TB probe) drifts by far
         // more than kStabilityTolerance between depths, so the cp-drift test
         // would wrongly reject it. For a decisive score we instead require the
         // confirming depths to stay decisive for the SAME side -- the verdict,

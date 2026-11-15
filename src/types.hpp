@@ -168,6 +168,12 @@ using Score = int;
 constexpr Score kInfinite       = 30000;
 constexpr Score kMateScore      = 29000;
 constexpr Score kMateInMaxPly   = kMateScore - 1000;
+// Tablebase win, scored as kTbWinScore - ply. Sits inside the decisive band
+// (>= kMateInMaxPly) but strictly below any real mate (>= kMateScore - 240
+// with AB's ply cap) and below TTEntry::kTTMateScore (kMateScore - 256), so a
+// TB win is never mistaken for — or preferred over — an actual forced mate.
+// Previously TB wins were kMateScore-1-ply, i.e. reported as "mate in N".
+constexpr Score kTbWinScore     = kMateScore - 512;
 constexpr Score kDraw           = 0;
 
 }  // namespace eclipse

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <iostream>
 #include <limits>
+#include <string>
 #include <thread>
 #include <utility>
 
@@ -141,6 +142,76 @@ void log_ab_outcome(const ab::Result& ab, Move mcts_move, Score mcts_cp, const c
               << " vs ab " << ab.move.to_uci()    << " " << ab.score << "cp"
               << " (d=" << ab.reached_d << ", nodes=" << ab.nodes << ", nps=" << ab_nps << ")"
               << std::endl;
+}
+
+// Mover's tablebase WDL after playing `m` at the root, or kTbFailed.
+unsigned root_move_wdl(const Position& root, Move m) {
+    Position p = root;
+    StateInfo st;
+    p.do_move(m, st);
+    MoveList replies;
+    generate_legal_moves(p, replies);
+    if (replies.size == 0) return p.in_check() ? syzygy::kTbWin : syzygy::kTbDraw;
+    const unsigned w = syzygy::probe_wdl(p);
+    if (w == syzygy::kTbFailed) return syzygy::kTbFailed;
+    return syzygy::kTbWin - w;  // flip perspective: loss<->win, blessed<->cursed
+}
+
+// Last line of defence for tablebase-range roots that the DTZ root probe could
+// not solve (its .rtbz file is missing, so only WDL tables are on disk). The
+// search usually picks a result-preserving move, but nothing guaranteed it:
+// game J4LqkahP threw a KRPPvKP win (63.b4??) and then the draw (65.Rc1??).
+// If the chosen move's WDL is worse than the best available, swap in a move
+// that keeps the best result — preferring zeroing moves (promotion, capture,
+// pawn push) so a won position keeps making progress against the 50-move rule.
+Move tb_wdl_guard(const Position& pos, const MoveList& moves, Move chosen) {
+    if (!syzygy::is_enabled() || pos.castling_rights() != NoCastling ||
+        static_cast<unsigned>(popcount(pos.occupied())) > syzygy::max_pieces() ||
+        moves.size == 0)
+        return chosen;
+
+    unsigned wdls[256];
+    unsigned best = 0;
+    for (int i = 0; i < moves.size && i < 256; ++i) {
+        wdls[i] = root_move_wdl(pos, moves[i]);
+        if (wdls[i] == syzygy::kTbFailed) return chosen;  // can't judge every move
+        best = std::max(best, wdls[i]);
+    }
+
+    auto zeroing_rank = [&](Move m) {
+        if (m.type() == Move::Promotion) return 0;
+        if (pos.piece_on(m.to()) != NoPiece || m.type() == Move::EnPassant) return 1;
+        if (type_of(pos.piece_on(m.from())) == Pawn) return 2;
+        return 3;
+    };
+
+    // Without DTZ every winning move scores the same, so the search can shuffle
+    // a won position toward a 50-move draw. Once the clock is half used, keep
+    // a non-zeroing choice only if no result-preserving zeroing move exists.
+    const bool need_progress = best == syzygy::kTbWin && pos.halfmove_clock() >= 50;
+    for (int i = 0; i < moves.size && i < 256; ++i) {
+        if (moves[i] != chosen || wdls[i] != best) continue;
+        if (!need_progress || zeroing_rank(chosen) < 3) return chosen;
+        bool zeroing_available = false;
+        for (int j = 0; j < moves.size && j < 256; ++j)
+            if (wdls[j] == best && zeroing_rank(moves[j]) < 3) zeroing_available = true;
+        if (!zeroing_available) return chosen;
+    }
+    Move pick = MoveNone;
+    int pick_rank = 4;
+    for (int i = 0; i < moves.size && i < 256; ++i) {
+        if (wdls[i] != best) continue;
+        const int r = zeroing_rank(moves[i]);
+        if (r < pick_rank) { pick = moves[i]; pick_rank = r; }
+    }
+    if (pick == MoveNone) return chosen;
+    std::cout << "info string TB WDL guard: "
+              << (chosen != MoveNone ? chosen.to_uci() : std::string("none"))
+              << (need_progress ? " stalls a TB win (50-move clock); playing "
+                                : " drops the TB result; playing ")
+              << pick.to_uci()
+              << " (wdl " << best << ")" << std::endl;
+    return pick;
 }
 }  // namespace
 
@@ -729,6 +800,10 @@ Move search(Position& pos, SearchInfo& info) {
         resolved = false;  // loop again to re-check with the deepened results
     }
     info.limits.time_ms = orig_time_ms;  // restore again; the extension branch mutated it
+
+    // TB-range root the DTZ probe couldn't solve: never play a move that drops
+    // the tablebase result (see tb_wdl_guard).
+    info.best_move = tb_wdl_guard(pos, moves, info.best_move);
 
     // Collect ponder move from whatever survived reconciliation, before
     // save_to_cache() nulls the root.

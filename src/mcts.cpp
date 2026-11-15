@@ -469,6 +469,10 @@ void MCTS::run(bool keep_existing_root) {
         // played the move we predicted (or we're pondering the same position),
         // we inherit all accumulated visits instead of rebuilding from scratch.
         NodePtr reused = try_find_subtree(root_pos);
+        // A reused node may have been a TB/50-move terminal LEAF in the previous
+        // tree (marked terminal with no children). As a root it would leave MCTS
+        // with nothing to rank — rebuild it fresh instead.
+        if (reused && reused->is_terminal) reused.reset();
         if (reused) {
             root = std::move(reused);
             const auto cached_n = root->N.load(std::memory_order_relaxed);
@@ -1038,7 +1042,15 @@ void MCTS::expand_under_lock(Node* node, Position& pos, int depth) {
     // 50-move rule: if halfmove clock reached 100, it's a draw regardless
     // of whether there are legal moves (unless the position is checkmate,
     // which takes precedence — but checkmate resets the clock anyway).
-    if (pos.halfmove_clock() >= 100) {
+    //
+    // Neither this nor the TB-terminal shortcut below may fire at the ROOT
+    // (depth 0): a terminal root has no children, so MCTS just re-visits the
+    // root, never ranks a move, and search() falls back to moves[0] — an
+    // arbitrary first-generated move. That is exactly how EclipseBOT threw a
+    // KRPPvKP tablebase win (63.b4??) and then the draw (65.Rc1??) in game
+    // J4LqkahP when the root DTZ probe failed for a missing .rtbz file. At the
+    // root we always expand; the children are still scored from the TB.
+    if (depth > 0 && pos.halfmove_clock() >= 100) {
         node->is_terminal = true;
         node->N.store(1, std::memory_order_relaxed);
         node->W_fx.store(0, std::memory_order_relaxed);  // draw
@@ -1048,7 +1060,7 @@ void MCTS::expand_under_lock(Node* node, Position& pos, int depth) {
 
     // Syzygy tablebase: mark TB positions as terminal leaves so MCTS
     // propagates accurate WDL values instead of falling back to NNUE.
-    if (syzygy::is_enabled() && pos.castling_rights() == NoCastling &&
+    if (depth > 0 && syzygy::is_enabled() && pos.castling_rights() == NoCastling &&
         static_cast<unsigned>(popcount(pos.occupied())) <= syzygy::max_pieces()) {
         const unsigned wdl = syzygy::probe_wdl(pos);
         if (wdl != syzygy::kTbFailed) {
