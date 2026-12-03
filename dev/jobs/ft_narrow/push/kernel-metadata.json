@@ -1,6 +1,6 @@
 {
-  "id": "simbae11/eclipse-ft-sf16",
-  "title": "eclipse-ft-sf16",
+  "id": "simbae11/eclipse-ft-narrow",
+  "title": "eclipse-ft-narrow",
   "code_file": "steps.py",
   "language": "python",
   "kernel_type": "script",
@@ -12,7 +12,7 @@
   "dataset_sources": [
     "simbae11/eclipse-chunks-quiet",
     "simbae11/eclipse-chunks-a",
-    "simbae11/eclipse-init-sf16"
+    "simbae11/eclipse-init-narrow"
   ],
   "kernel_sources": [],
   "competition_sources": [],

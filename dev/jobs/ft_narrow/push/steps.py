@@ -2,7 +2,7 @@
 # Model/QAT code below is pasted VERBATIM from eclipse_wdl_train.ipynb cells 3+5.
 # The training step mirrors cell 6 exactly: AMP fp16 + GradScaler, DataParallel
 # over 2x T4, Adam(wd=1e-4), clip 1.0, padding-row re-zero, 500-step warmup.
-# Each config restarts from the sf16 small net (eclipse-init-sf16/init_weights.pt,
+# Each config restarts from the narrow net (eclipse-init-narrow/init_weights.pt,
 # Oct 2026 from-scratch run, epoch5 chunk171) on the SAME batches. 2026-12-02 audit:
 # the small net is 4-5x faster in AB; it never got the quiet fine-tune that gave
 # the wide net +109 Elo. Also tests AdamW (decoupled decay, none on the FT).
@@ -39,12 +39,12 @@ FT_IN_FEATURES = 45056          # HalfKAv2: 64 (king sq) * 64 (piece sq) * 11 (p
 #   'wide' -- 2048x2 -> 1024 -> 256: the DEPLOYED net (eclipse_v9_ep2c44) and the
 #             shape the engine's headers are built for today. Used for the
 #             2026-11 warm restart on the quiet-filtered data.
-#   'sf16' -- 1024x2 -> 16 -> 32: the from-scratch experiment of Oct 2026
+#   'narrow' -- 1024x2 -> 16 -> 32: the from-scratch experiment of Oct 2026
 #             (checkpoint lineage simbae11/eclipse-checkpoint-sf16). Needs the
 #             C++ header edits above before it can be deployed.
-ARCH = 'sf16'
+ARCH = 'narrow'
 FT_OUT, L1_OUT, L2_OUT = {'wide': (2048, 1024, 256),
-                          'sf16': (1024, 16, 32)}[ARCH]
+                          'narrow': (1024, 16, 32)}[ARCH]
 L1_IN          = 2 * FT_OUT     # concat of both perspectives
 L3_OUT         = 1              # Value head: single logit (sigmoid = win prob)
 N_PIECE_SLOTS  = 11
@@ -302,7 +302,7 @@ A = load_many([find(f'eval_chunk_{i:03d}.bin', 'eclipse-chunks-a') for i in rang
 VAL = read_bin(find('val_holdout.bin', 'eclipse-chunks-quiet'))
 LEG = read_bin(find('val_legacy.bin', 'eclipse-chunks-quiet'))
 if LOCAL: VAL, LEG = VAL[:3000], LEG[:3000]
-INIT = find('init_weights.pt', 'eclipse-init-sf16')
+INIT = find('init_weights.pt', 'eclipse-init-narrow')
 men = (VAL['us'] != FT_IN_FEATURES).sum(1) + 1          # features exclude own king
 BUCKETS = {'<=12': men <= 12, '13-18': (men > 12) & (men <= 18),
            '19-25': (men > 18) & (men <= 25), '26+': men > 25}

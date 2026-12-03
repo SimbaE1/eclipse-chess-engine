@@ -326,9 +326,9 @@ just quietly produces less than you asked for.
 `kaggle kernels status <slug>` gives just the state
 (`RUNNING` / `COMPLETE` / `ERROR`).
 
-### The sf16 from-scratch run (October 2026, untested)
+### The narrow from-scratch run (October 2026, untested)
 
-`ARCH = 'sf16'` trains Stockfish's own shape, `1024x2 → 16 → 32 → 1`, from
+`ARCH = 'narrow'` trains Stockfish's own layer shape, `1024x2 → 16 → 32 → 1`, from
 scratch. The wide net is slow for its size (36.5 µs per `nnue::evaluate()`;
 the feature transformer output is ~1.2% nonzero), and the FT→L1 product is
 evaluated sparsely, so shrinking L1 from 1024 to 16 is the largest speedup
@@ -340,9 +340,9 @@ available:
 | `2048x2 → 1024 → 256`, NEON kernels | 85k–96k |
 | `1024x2 → 16 → 32`, NEON kernels (random weights) | 142k–157k |
 
-The run finished (`eclipse-checkpoint-sf16`). Its first SPRT against the wide
-net, and a quiet fine-tune of it (`simbae11/eclipse-ft-sf16`, init in the private
-`simbae11/eclipse-init-sf16`), were queued 2026-12-02. Since then the warm-restart fine-tunes have added ~+100 Elo to
+The run finished. Its Kaggle checkpoint dataset keeps its original slug, `eclipse-checkpoint-sf16` ("sf16" there means Stockfish's layer shape; no Stockfish data or weights are involved). Its first SPRT against the wide
+net, and a quiet fine-tune of it (`simbae11/eclipse-ft-narrow`, init in the private
+`simbae11/eclipse-init-narrow`), were queued 2026-12-02. Since then the warm-restart fine-tunes have added ~+100 Elo to
 the wide lineage, so the bar it has to clear has moved.
 
 ### Network architecture
@@ -352,10 +352,10 @@ Single-logit win-probability head (`sigmoid(out) = win prob`):
 ```
 original:            features(HalfKAv2 45056) → 1024×2 → 512  → 128 → 1
 deployed ('wide'):   features(HalfKAv2 45056) → 2048×2 → 1024 → 256 → 1
-'sf16' (untested):   features(HalfKAv2 45056) → 1024×2 →   16 →  32 → 1
+'narrow' (untested): features(HalfKAv2 45056) → 1024×2 →   16 →  32 → 1
 ```
 
-The notebook's `ARCH` preset (`'wide'` or `'sf16'`) sets `FT_OUT/L1_OUT/L2_OUT`,
+The notebook's `ARCH` preset (`'wide'` or `'narrow'`) sets `FT_OUT/L1_OUT/L2_OUT`,
 which are the contract with the C++ engine. The
 **converter** infers them from the checkpoint's tensor shapes, so it needs no
 flag; the **engine** does not, and will reject a mismatched file at load time.
@@ -380,7 +380,7 @@ converted net, prints `NNUE loaded: … (HalfKAv2-1024x2-16-32, output_cp/unit=3
 and searches normally (small-net AB: ~675–820k nps vs ~140–240k for wide).
 
 Flipping them makes the deployed 189 MB net stop loading, so build the narrow
-engine into a separate directory (e.g. `build-sf16/`) for testing and SPRT the
+engine into a separate directory (e.g. `build-narrow/`) for testing and SPRT the
 two *binaries* against each other, each with its own net. Note the SPRT harness
 bug fixed in November 2026: before the fix, a per-side `EvalFile` override was
 silently replaced by the shared one, so the earlier small-vs-wide SPRTs ran

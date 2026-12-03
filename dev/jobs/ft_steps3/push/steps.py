@@ -36,12 +36,12 @@ FT_IN_FEATURES = 45056          # HalfKAv2: 64 (king sq) * 64 (piece sq) * 11 (p
 #   'wide' -- 2048x2 -> 1024 -> 256: the DEPLOYED net (eclipse_v9_ep2c44) and the
 #             shape the engine's headers are built for today. Used for the
 #             2026-11 warm restart on the quiet-filtered data.
-#   'sf16' -- 1024x2 -> 16 -> 32: the from-scratch experiment of Oct 2026
+#   'narrow' -- 1024x2 -> 16 -> 32: the from-scratch experiment of Oct 2026
 #             (checkpoint lineage simbae11/eclipse-checkpoint-sf16). Needs the
 #             C++ header edits above before it can be deployed.
 ARCH = 'wide'
 FT_OUT, L1_OUT, L2_OUT = {'wide': (2048, 1024, 256),
-                          'sf16': (1024, 16, 32)}[ARCH]
+                          'narrow': (1024, 16, 32)}[ARCH]
 L1_IN          = 2 * FT_OUT     # concat of both perspectives
 L3_OUT         = 1              # Value head: single logit (sigmoid = win prob)
 N_PIECE_SLOTS  = 11
