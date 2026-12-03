@@ -340,8 +340,9 @@ available:
 | `2048x2 → 1024 → 256`, NEON kernels | 85k–96k |
 | `1024x2 → 16 → 32`, NEON kernels (random weights) | 142k–157k |
 
-The run finished (`eclipse-checkpoint-sf16`) but has not been SPRT'd against
-the wide nets. Since then the warm-restart fine-tunes have added ~+100 Elo to
+The run finished (`eclipse-checkpoint-sf16`). Its first SPRT against the wide
+net, and a quiet fine-tune of it (`simbae11/eclipse-ft-sf16`, init in the private
+`simbae11/eclipse-init-sf16`), were queued 2026-12-02. Since then the warm-restart fine-tunes have added ~+100 Elo to
 the wide lineage, so the bar it has to clear has moved.
 
 ### Network architecture
@@ -369,12 +370,14 @@ Three constants in two headers, and nothing else:
 | `L1_OUT` | `kL1OutSize` — `src/nnue.hpp:46` |
 | `L2_OUT` | `kL2OutSize` — `src/nnue.hpp:47` |
 
-All four SIMD ladders (AVX-512 / AVX2 / NEON / scalar) already compile and run at
-both the current and the narrow shape — layers too small to fill one vector
+As of commit 8db3519 (2026-12-02) all four SIMD ladders (AVX-512 / AVX2 / NEON /
+scalar) compile and run at both the current and the narrow shape. Before that
+commit the narrow build failed on `static_assert`s (`kIn % 64`, `kOut % 32`)
+despite what this section used to say — layers too small to fill one vector
 dispatch to a scalar core via `if constexpr`, and the sparse kernel handles
 `kOut = 16`. This has been verified end to end: at `1024/16/32` the engine loads a
 converted net, prints `NNUE loaded: … (HalfKAv2-1024x2-16-32, output_cp/unit=300)`
-and searches normally.
+and searches normally (small-net AB: ~675–820k nps vs ~140–240k for wide).
 
 Flipping them makes the deployed 189 MB net stop loading, so build the narrow
 engine into a separate directory (e.g. `build-sf16/`) for testing and SPRT the
