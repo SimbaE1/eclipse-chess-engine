@@ -2,6 +2,7 @@
 #include "eval.hpp"
 
 #include "bitboard.hpp"
+#include "eval_cache.hpp"
 #include "nnue.hpp"
 
 namespace eclipse {
@@ -19,8 +20,12 @@ Score material_evaluate(const Position& pos) noexcept {
 Score evaluate(const Position& pos) noexcept {
     // The NNUE - even the throwaway one - encodes material plus positional
     // signal. Fall back to pure-material only when no weights are loaded.
-    if (nnue::is_loaded()) return nnue::evaluate(pos);
-    return material_evaluate(pos);
+    if (!nnue::is_loaded()) return material_evaluate(pos);
+    Score s;
+    if (eval_cache::probe(pos.key(), s)) return s;
+    s = nnue::evaluate(pos);
+    eval_cache::store(pos.key(), s);
+    return s;
 }
 
 }  // namespace eclipse

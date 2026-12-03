@@ -11,6 +11,8 @@
 #include "attacks.hpp"
 #include "mcts.hpp"
 #include "movegen.hpp"
+#include "ab.hpp"
+#include "eval_cache.hpp"
 #include "nnue.hpp"
 #include "policy.hpp"
 #include "perft.hpp"
@@ -168,6 +170,7 @@ void cmd_setoption(const std::vector<std::string>& tok) {
     if (name == "EvalFile") {
         if (value.empty() || value == "<empty>") return;
         nnue::load(value);
+        eval_cache::clear();  // cached scores belong to the previous net
     } else if (name == "PolicyFile") {
         if (value.empty() || value == "<empty>") return;
         policy::load(value);
@@ -509,7 +512,7 @@ void loop() {
 
         if      (cmd == "uci")        cmd_uci();
         else if (cmd == "isready")    cmd_isready();
-        else if (cmd == "ucinewgame") { join_search_thread(); g_pos = Position::startpos(); g_tt.clear(); mcts::g_mcts_tt.clear(); mcts::clear_tree_cache(); }
+        else if (cmd == "ucinewgame") { join_search_thread(); g_pos = Position::startpos(); g_tt.clear(); mcts::g_mcts_tt.clear(); mcts::clear_tree_cache(); ab::clear_heuristics(); }
         else if (cmd == "setoption")  { join_search_thread(); cmd_setoption(tok); }
         else if (cmd == "position")   { join_search_thread(); cmd_position(tok); }
         else if (cmd == "go")         cmd_go(tok);

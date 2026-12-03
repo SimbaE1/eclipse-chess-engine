@@ -78,6 +78,10 @@ Result find_best_move(Position& pos, int max_depth, std::int64_t time_budget_ms,
 // gets an honest number unless asked for explicitly like this.
 Score score_move(Position& pos, Move m, int max_depth, std::int64_t time_budget_ms);
 
+// Forget the move-ordering statistics find_best_move carries between moves
+// (call on ucinewgame). No-op while a search holds them.
+void clear_heuristics();
+
 // Result of find_tactic_node(): the specific node, several plies into `pos`,
 // where AB's iterative deepening first discovered a refutation/tactic --
 // AB's "aha moment" -- along with its value from that node's own

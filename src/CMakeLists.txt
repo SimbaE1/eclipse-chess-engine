@@ -10,6 +10,7 @@ add_library(eclipse_core STATIC
     attacks.cpp
     bitboard.cpp
     eval.cpp
+    eval_cache.cpp
     mcts.cpp
     move.cpp
     movegen.cpp

@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -50,6 +51,43 @@ using Clock = std::chrono::steady_clock;
 // ply we return the static eval — a position this deep is effectively a horizon.
 constexpr int kMaxSearchPly = 240;
 
+struct Heuristics {
+    // History heuristic: [color][from][to].
+    std::int32_t history[2][64][64]{};
+    // Countermove heuristic: the quiet move that caused a beta cutoff in
+    // response to the opponent's move [color][from][to].
+    Move countermove[2][64][64]{};
+    // Capture history: [color][attacker_type][victim_type][to_square].
+    std::int32_t capture_history[2][7][7][64]{};
+    // Continuation history at piece-to granularity on both sides:
+    // [color][prev_piece][prev_to][piece][to]. 6.4 MB, hence the heap.
+    std::vector<std::int32_t> cont_history =
+        std::vector<std::int32_t>(2 * 7 * 64 * 7 * 64, 0);
+
+    static std::size_t cont_idx(Color c, PieceType prev_pt, Square prev_to,
+                                PieceType pt, Square to) noexcept {
+        return ((((static_cast<std::size_t>(c) * 7
+                 + static_cast<std::size_t>(prev_pt)) * 64
+                 + static_cast<std::size_t>(prev_to)) * 7
+                 + static_cast<std::size_t>(pt)) * 64)
+                 + static_cast<std::size_t>(to);
+    }
+
+    // Start of a new search: keep what the last move learned, at half
+    // weight, so ordering starts warm but adapts to the new position.
+    void age() noexcept {
+        for (auto& a : history) for (auto& b : a) for (auto& v : b) v /= 2;
+        for (auto& a : capture_history) for (auto& b : a) for (auto& c : b) for (auto& v : c) v /= 2;
+        for (auto& v : cont_history) v /= 2;
+    }
+};
+
+// Long-lived per-worker heuristics for find_best_move (slot i = worker i).
+// g_slots_busy guards against two find_best_move calls sharing slots; the
+// loser falls back to fresh per-call tables.
+std::vector<std::unique_ptr<Heuristics>> g_slots;
+std::atomic<bool>                        g_slots_busy{false};
+
 struct SearchCtx {
     Clock::time_point start;
     std::int64_t       budget_ms;
@@ -61,41 +99,26 @@ struct SearchCtx {
     // recursion up to kMaxSearchPly never indexes out of bounds.
     std::array<std::array<Move, 2>, 64> killers{};
 
-    // History heuristic: [color][from][to].
-    std::int32_t history[2][64][64]{};
-
-    // Countermove heuristic: the quiet move that caused a beta cutoff in
-    // response to the opponent's move [color][from][to].
-    Move countermove[2][64][64]{};
-
-    // Capture history: bonus for captures that caused beta cutoffs.
-    // Indexed [color][attacker_type][victim_type][to_square].
-    std::int32_t capture_history[2][7][7][64]{};
-
-    // Continuation history: bonus for a quiet move that caused a beta cutoff
-    // right after a specific previous move. Indexed at piece-to granularity on
-    // both sides — [color][prev_piece][prev_to][piece][to] — which separates
-    // e.g. "Nf3 after ...e5" from "Bf3 after ...Qe5" (the old square-only
-    // table conflated them). 6.4 MB, so it lives on the heap: SearchCtx sits
-    // on thread stacks that also carry the deep negamax recursion.
-    std::vector<std::int32_t> cont_history =
-        std::vector<std::int32_t>(2 * 7 * 64 * 7 * 64, 0);
+    // Move-ordering statistics (history, countermove, capture and
+    // continuation history). They live in a Heuristics object rather than in
+    // the context so they can persist across moves: find_best_move hands each
+    // Lazy-SMP worker its own long-lived slot (aged at the start of every
+    // search), while one-off probes (score_move, find_tactic_node) use a fresh
+    // private one. Never null.
+    Heuristics* h = nullptr;
+    std::unique_ptr<Heuristics> own_h;
 
     static std::size_t cont_hist_idx(Color c, PieceType prev_pt, Square prev_to,
                                      PieceType pt, Square to) noexcept {
-        return ((((static_cast<std::size_t>(c) * 7
-                 + static_cast<std::size_t>(prev_pt)) * 64
-                 + static_cast<std::size_t>(prev_to)) * 7
-                 + static_cast<std::size_t>(pt)) * 64)
-                 + static_cast<std::size_t>(to);
+        return Heuristics::cont_idx(c, prev_pt, prev_to, pt, to);
     }
     std::int32_t& cont_hist(Color c, PieceType prev_pt, Square prev_to,
                             PieceType pt, Square to) noexcept {
-        return cont_history[cont_hist_idx(c, prev_pt, prev_to, pt, to)];
+        return h->cont_history[cont_hist_idx(c, prev_pt, prev_to, pt, to)];
     }
     std::int32_t cont_hist(Color c, PieceType prev_pt, Square prev_to,
                            PieceType pt, Square to) const noexcept {
-        return cont_history[cont_hist_idx(c, prev_pt, prev_to, pt, to)];
+        return h->cont_history[cont_hist_idx(c, prev_pt, prev_to, pt, to)];
     }
 
     // Static eval per ply along the current search path, for the "improving"
@@ -140,8 +163,11 @@ struct SearchCtx {
     // (score_move, find_tactic_node, the reconciliation pass) passes.
     std::int64_t max_budget_ms = 0;
 
-    SearchCtx(Clock::time_point s, std::int64_t b)
-        : start(s), budget_ms(b), nodes(0), aborted(false) {}
+    SearchCtx(Clock::time_point s, std::int64_t b, Heuristics* shared = nullptr)
+        : start(s), budget_ms(b), nodes(0), aborted(false) {
+        if (shared) { h = shared; }
+        else        { own_h = std::make_unique<Heuristics>(); h = own_h.get(); }
+    }
 
     bool time_up() noexcept {
         // Cheap node-stride check before the clock read so we don't read the
@@ -187,10 +213,10 @@ int order_score(const Position& pos, Move m, int ply, const SearchCtx& ctx,
     if (vict != NoPieceType) {
         // MVV-LVA + capture history bonus.
         s = 2'000'000 + kPieceValue[vict] * 10 - kPieceValue[aggr]
-            + ctx.capture_history[pos.side_to_move()][aggr][vict][m.to()];
+            + ctx.h->capture_history[pos.side_to_move()][aggr][vict][m.to()];
     } else if (m.type() == Move::EnPassant) {
         s = 2'000'000 + kPieceValue[Pawn] * 10 - kPieceValue[Pawn]
-            + ctx.capture_history[pos.side_to_move()][Pawn][Pawn][m.to()];
+            + ctx.h->capture_history[pos.side_to_move()][Pawn][Pawn][m.to()];
     } else if (m.type() == Move::Promotion) {
         s = 2'000'000 + kPieceValue[m.promotion_piece()] * 10;
     } else {
@@ -202,10 +228,10 @@ int order_score(const Position& pos, Move m, int ply, const SearchCtx& ctx,
         // Countermove: move that historically refuted the previous move.
         if (prev_move != MoveNone) {
             const Color pc = pos.side_to_move() == White ? Black : White;
-            if (ctx.countermove[pc][prev_move.from()][prev_move.to()] == m)
+            if (ctx.h->countermove[pc][prev_move.from()][prev_move.to()] == m)
                 return 800'000;
         }
-        s = ctx.history[pos.side_to_move()][m.from()][m.to()];
+        s = ctx.h->history[pos.side_to_move()][m.from()][m.to()];
         if (prev_move != MoveNone) {
             s += ctx.cont_hist(pos.side_to_move(),
                                type_of(pos.piece_on(prev_move.to())), prev_move.to(),
@@ -400,15 +426,28 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
     // state and must be searched for a win, not declared drawn.
     if (ply > 0 && pos.repeats_game_history()) return kDraw;
 
+    // Mate distance pruning: no line from here can beat a mate already found
+    // closer to the root (or be worse than being mated right here), so
+    // tighten the window to what is still achievable.
+    if (ply > 0) {
+        alpha = std::max(alpha, static_cast<Score>(-(kMateScore - ply)));
+        beta  = std::min(beta,  static_cast<Score>(kMateScore - ply - 1));
+        if (alpha >= beta) return alpha;
+    }
+
     // TT probe first so we can use TT score to correct static_eval.
     const Score alpha_orig = alpha;
+    // PV node = open window (every zero-window probe has beta == alpha+1).
+    const bool is_pv = (beta - alpha) > 1;
     TTEntry tt_entry;
     Move    tt_move = MoveNone;
     bool    tt_hit  = false;
     if (excluded == MoveNone && g_tt.probe(pos.key(), tt_entry)) {
         tt_hit  = true;
         tt_move = tt_entry.move;
-        if (tt_entry.depth >= depth &&
+        // No cutoffs on PV nodes: a stored bound there truncates the PV and
+        // hides repetitions / 50-move effects the path to this node creates.
+        if (!is_pv && tt_entry.depth >= depth &&
             (!ctx.gen_filter || tt_entry.generation == ctx.cutoff_gen)) {
             const Score s = tt_entry.score_from_tt(tt_entry.score, ply);
             if (tt_entry.flag == TT_EXACT) return s;
@@ -444,7 +483,6 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
     // beta == alpha+1. The speculative prunes below (RFP, null move, probcut,
     // futility, LMP, SEE quiet pruning) are only sound as fail-high/fail-low
     // guesses, so they run on non-PV nodes only; the PV gets the honest search.
-    const bool is_pv = (beta - alpha) > 1;
 
     // Lazy static eval: skipped for in-check positions where no pruning fires.
     Score static_eval = 0;
@@ -697,7 +735,7 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
                      m == ctx.killers[static_cast<std::size_t>(ply)][1])) {
                     reduction -= 1;
                 }
-                const int hist_val = ctx.history[mover][m.from()][m.to()];
+                const int hist_val = ctx.h->history[mover][m.from()][m.to()];
                 reduction -= hist_val / (kHistMax / 2);  // ±1 at ±½·kHistMax
 
                 if (prev_move != MoveNone) {
@@ -708,6 +746,9 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
 
                 // The PV deserves a fuller look: reduce one ply less there.
                 if (is_pv) reduction -= 1;
+                // A falling eval makes a late quiet move even less likely to
+                // matter: reduce one ply more.
+                if (!improving) reduction += 1;
 
                 reduction = std::clamp(reduction, 0, depth - 1);
             }
@@ -740,7 +781,7 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
                         ctx.killers[pidx][0] = m;
                     }
                 }
-                update_history(ctx.history[us][m.from()][m.to()], bonus);
+                update_history(ctx.h->history[us][m.from()][m.to()], bonus);
                 if (prev_move != MoveNone) {
                     update_history(ctx.cont_hist(us, prev_pt, prev_move.to(),
                                                  moved_pt, m.to()), bonus);
@@ -750,7 +791,7 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
                 const int malus = -(depth * depth / 2);
                 for (int j = 0; j < quiets_tried_count - 1; ++j) {
                     const Move qm = quiets_tried[static_cast<std::size_t>(j)];
-                    update_history(ctx.history[us][qm.from()][qm.to()], malus);
+                    update_history(ctx.h->history[us][qm.from()][qm.to()], malus);
                     if (prev_move != MoveNone) {
                         // pos is restored after undo_move, so qm's mover is
                         // back on its from-square.
@@ -763,14 +804,14 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
                 // Countermove: record that m refutes prev_move.
                 if (prev_move != MoveNone) {
                     const Color opp = us == White ? Black : White;
-                    ctx.countermove[opp][prev_move.from()][prev_move.to()] = m;
+                    ctx.h->countermove[opp][prev_move.from()][prev_move.to()] = m;
                 }
             } else {
                 // Capture/promotion beta cutoff: update capture history.
                 const PieceType agg_t = type_of(pos.piece_on(m.from()));
                 const PieceType vic_t = (m.type() == Move::EnPassant)
                     ? Pawn : type_of(pos.piece_on(m.to()));
-                update_history(ctx.capture_history[us][agg_t][vic_t][m.to()], bonus);
+                update_history(ctx.h->capture_history[us][agg_t][vic_t][m.to()], bonus);
             }
             break;  // beta cutoff
         }
@@ -899,8 +940,22 @@ Result find_best_move(Position& pos, int max_depth, std::int64_t time_budget_ms,
     num_threads = std::max(1, num_threads);
     const auto start = Clock::now();
 
+    // Claim the persistent per-worker heuristics (see Heuristics). If another
+    // find_best_move already holds them, run on fresh tables instead.
+    bool expected = false;
+    const bool own_slots = g_slots_busy.compare_exchange_strong(expected, true);
+    struct SlotRelease { bool on; ~SlotRelease() { if (on) g_slots_busy.store(false); } } release{own_slots};
+    if (own_slots) {
+        while (static_cast<int>(g_slots.size()) < num_threads)
+            g_slots.push_back(std::make_unique<Heuristics>());
+        for (int i = 0; i < num_threads; ++i) g_slots[static_cast<std::size_t>(i)]->age();
+    }
+    auto slot = [&](int id) -> Heuristics* {
+        return own_slots ? g_slots[static_cast<std::size_t>(id)].get() : nullptr;
+    };
+
     if (num_threads == 1) {
-        SearchCtx ctx{start, time_budget_ms};
+        SearchCtx ctx{start, time_budget_ms, slot(0)};
         ctx.ext_stop = ext_stop;
         ctx.ponder_hit_ms = ponder_hit_ms;
         ctx.max_budget_ms = max_budget_ms;
@@ -926,7 +981,7 @@ Result find_best_move(Position& pos, int max_depth, std::int64_t time_budget_ms,
 
     auto worker = [&](int id) {
         Position  p = pos;                 // own accumulator/board state
-        SearchCtx ctx{start, time_budget_ms};
+        SearchCtx ctx{start, time_budget_ms, slot(id)};
         ctx.stop = &stop;
         ctx.ext_stop = ext_stop;
         ctx.ponder_hit_ms = ponder_hit_ms;
@@ -967,6 +1022,13 @@ Result find_best_move(Position& pos, int max_depth, std::int64_t time_budget_ms,
     r.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         Clock::now() - start).count();
     return r;
+}
+
+void clear_heuristics() {
+    bool expected = false;
+    if (!g_slots_busy.compare_exchange_strong(expected, true)) return;  // search running
+    g_slots.clear();
+    g_slots_busy.store(false);
 }
 
 Score score_move(Position& pos, Move m, int max_depth, std::int64_t time_budget_ms) {
