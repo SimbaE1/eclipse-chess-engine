@@ -558,18 +558,32 @@ Move search(Position& pos, SearchInfo& info) {
                   << "ms (" << reason << ", round " << extension_rounds << ", "
                   << info.limits.extra_budget_ms << "ms slack left)" << std::endl;
 
-        // Extend MCTS on the SAME tree (more visits on the same position).
-        info.limits.time_ms = chunk / 2;
-        info.start_time     = std::chrono::steady_clock::now();
-        mcts_search.run(/*keep_existing_root=*/true);
-        info.best_move = mcts_search.get_best_move();
+        // When AB always decides (AbOverrideQMargin at kAlwaysOverride, the
+        // default), an MCTS extension buys nothing: its pick is overridden.
+        // Give AB the whole chunk, and adopt its deeper answer directly --
+        // otherwise the cached override pick from before the extension stands
+        // unless the new AB move clears the 50cp disagreement margin.
+        const bool ab_decides = mcts::g_ab_override_q_margin <= mcts::kAlwaysOverride;
+        if (!ab_decides) {
+            // Extend MCTS on the SAME tree (more visits on the same position).
+            info.limits.time_ms = chunk / 2;
+            info.start_time     = std::chrono::steady_clock::now();
+            mcts_search.run(/*keep_existing_root=*/true);
+            info.best_move = mcts_search.get_best_move();
+        }
 
         // Extend AB. MCTS has just finished its slice above and is idle, so AB
         // gets ALL threads here (Lazy SMP) -- this focused deeper re-check is
         // exactly where the otherwise-idle cores buy depth, the whole point of
         // extending. Its global TT is already warm, so early depths resolve
         // almost instantly and it picks up roughly where it left off.
-        ab_result = ab::find_best_move(pos, kAbMaxDepth, chunk - chunk / 2, total_threads, &info.stop);
+        ab_result = ab::find_best_move(pos, kAbMaxDepth, ab_decides ? chunk : chunk - chunk / 2,
+                                       total_threads, &info.stop);
+        if (ab_decides && ab_result.move != MoveNone && ab_result.reached_d > 0) {
+            mcts_search.adjust_root_q(ab_result.move, ab_result.score);
+            info.best_move  = ab_result.move;
+            info.best_score = ab_result.score;
+        }
         return true;
     };
 

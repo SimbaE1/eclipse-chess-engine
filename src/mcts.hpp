@@ -72,6 +72,8 @@ extern float g_cpuct;        // exploration coefficient
 extern float g_fpu_offset;   // First-Play Urgency discount on parent_q for unvisited children
 extern float g_select_visit_frac;  // visit-fraction gate for value-aware final move selection
 extern float g_select_q_margin;    // Q margin below which selection prefers more visits
+// Q spans [-1, 1], so any margin this low makes the override unfailable.
+inline constexpr float kAlwaysOverride = -2.0f;
 extern float g_ab_override_q_margin;  // Q margin an AB-backed move must beat the gate pick by
 extern int   g_policy_depth;       // plies from root that get NNUE-scored policy priors
 

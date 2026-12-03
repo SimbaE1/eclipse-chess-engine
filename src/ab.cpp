@@ -236,6 +236,16 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
               Move& out_best, SearchCtx& ctx, Move excluded = MoveNone,
               Move prev_move = MoveNone);
 
+// Does `m` give check? Board-only make/unmake (no accumulator work), the same
+// mode generate_legal_moves uses for its king-safety test.
+inline bool gives_check(Position& pos, Move m) {
+    StateInfo st;
+    pos.do_move(m, st, /*snapshot_acc=*/false, /*update_acc=*/false);
+    const bool c = pos.in_check();
+    pos.undo_move(m, st, /*restore_acc=*/false);
+    return c;
+}
+
 // Surface the best-scoring remaining move into slot `i`, on demand.
 //
 // Every move loop below used to fully insertion-sort its list up front, which
@@ -470,13 +480,13 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
     // Reverse Futility Pruning (RFP): also known as Static Null Move Pruning.
     // An improving eval discounts one depth from the margin — the fail-high
     // guess is more trustworthy when the trend is with us.
-    if (!is_pv && !in_check && depth <= 6 &&
+    if (!is_pv && !in_check && depth <= 6 && excluded == MoveNone &&
         static_eval >= beta + 120 * (depth - (improving ? 1 : 0))) {
         return static_eval;
     }
 
     // Null-move pruning.
-    if (!is_pv && !in_check && depth >= 3 && static_eval >= beta) {
+    if (!is_pv && !in_check && depth >= 3 && excluded == MoveNone && static_eval >= beta) {
         const Color us         = pos.side_to_move();
         const Bitboard minors  = pos.pieces(us, Knight) | pos.pieces(us, Bishop);
         const Bitboard majors  = pos.pieces(us, Rook)   | pos.pieces(us, Queen);
@@ -537,7 +547,9 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
         const Score margin   = depth; // margin = 1cp per depth
 
         Move dummy;
-        const Score s = negamax(pos, depth / 2, tt_score - margin - 1, tt_score - margin, ply + 1, dummy, ctx, tt_move, prev_move);
+        // Same node with the TT move excluded, so the SAME ply (was ply + 1,
+        // which shifted killers, the eval stack and mate-score adjustment).
+        const Score s = negamax(pos, depth / 2, tt_score - margin - 1, tt_score - margin, ply, dummy, ctx, tt_move, prev_move);
         if (ctx.aborted) return 0;
 
         if (s < tt_score - margin) {
@@ -634,19 +646,20 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
                                && m.type() != Move::EnPassant
                                && m.type() != Move::Promotion);
 
-        // Futility pruning: skip quiet moves that can't raise alpha.
-        if (can_futility_prune && i > 0 && is_quiet) continue;
-
-        // LMP: once we've tried enough quiet moves at low depth, stop.
-        if (can_lmp && is_quiet) {
-            if (quiet_tried >= lmp_limit) continue;
+        // Quiet-move pruning below exempts checking moves (as the futility
+        // comment always claimed): a quiet check is forcing, and pruning it at
+        // low depth is how short mating/perpetual lines get missed. The check
+        // test is a board-only make/unmake, so only pay for it when a prune
+        // would otherwise fire.
+        if (is_quiet && i > 0) {
+            const bool would_prune =
+                can_futility_prune
+                || (can_lmp && quiet_tried >= lmp_limit)
+                || (can_see_prune_quiet && m.type() != Move::Castling &&
+                    !see_ge(pos, m, -50 * depth));
+            if (would_prune && !gives_check(pos, m)) continue;
         }
         if (is_quiet) {
-            // SEE quiet pruning: skip quiet moves with very bad static exchange.
-            // Castling excluded: SEE reads its king-to-rook encoding as a
-            // capture of our own rook and returns nonsense.
-            if (can_see_prune_quiet && i > 0 && m.type() != Move::Castling &&
-                !see_ge(pos, m, -50 * depth)) continue;
 
             ++quiet_tried;
             if (quiets_tried_count < 64)
@@ -767,7 +780,12 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
     TTFlag flag = TT_EXACT;
     if      (best <= alpha_orig) flag = TT_UPPERBOUND;
     else if (best >= beta)       flag = TT_LOWERBOUND;
-    g_tt.store(pos.key(), best_move, best, depth, flag, ply);
+    // A singular-verification search (excluded != MoveNone) searched this
+    // position WITHOUT its best move; its bound is not this position's value
+    // and must not overwrite the real entry (it could replace the TT move
+    // that Lazy-SMP helpers read in the meantime).
+    if (excluded == MoveNone)
+        g_tt.store(pos.key(), best_move, best, depth, flag, ply);
 
     return best;
 }

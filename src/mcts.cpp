@@ -343,7 +343,6 @@ float g_select_q_margin   = 0.02f;  // Q units (~6 cp); near-ties go to more vis
 //    2.0  never take it          (the pre-fix behaviour)
 float g_ab_override_q_margin = -2.0f;
 // Q spans [-1, 1], so any margin this low makes the comparison unfailable.
-constexpr float kAlwaysOverride = -2.0f;
 
 // NNUE-informed policy priors (UCI PolicyDepth). At expansions within this many
 // plies of the root, score every child with the value net (one batched forward
@@ -617,8 +616,16 @@ void MCTS::adjust_root_q(Move m, Score s) {
             // a decisive AB score seeds |Q| >> 1, which then backs up into every
             // ancestor and swamps the PUCT comparison against siblings.
             const float target_q = -cp_to_q(s);
-            const auto n = child->N.load(std::memory_order_relaxed);
-            if (n > 0) {
+            auto n = child->N.load(std::memory_order_relaxed);
+            if (n == 0) {
+                // MCTS never visited AB's move -- often exactly the surprising
+                // tactic AB found. Give it one visit carrying AB's value so
+                // the override below can still pick it (it used to be skipped,
+                // which silently played MCTS's move instead).
+                child->N.store(1, std::memory_order_relaxed);
+                n = 1;
+            }
+            {
                 // Adjust W such that W/N = target_q
                 const int64_t target_w_fx = static_cast<int64_t>(target_q * n * kWScale);
                 child->W_fx.store(target_w_fx, std::memory_order_relaxed);
@@ -657,13 +664,13 @@ Move MCTS::get_best_move() {
     Node* ab_child   = nullptr;  // AB's move, wherever it landed
     for (const auto& child : root->children) {
         const auto cn = child->N.load(std::memory_order_relaxed);
-        if (cn == 0) continue;
         // Record AB's move whether or not it clears the gate. It usually will
         // not (adjust_root_q writes W, never N), but kAlwaysOverride has to
         // mean ALWAYS -- including the case where AB's move passed the gate
         // and then lost pass 1 to a sibling with a better sampled Q.
         if (ab_adjusted_move_ != MoveNone && child->move == ab_adjusted_move_)
             ab_child = child.get();
+        if (cn == 0) continue;
         if (cn < thresh) continue;  // genuinely under-explored: Q untrustworthy
         if (!best_child) { best_child = child.get(); continue; }
         // Lower child Q == better for us (child Q is from the opponent's POV).
