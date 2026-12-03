@@ -423,8 +423,31 @@ namespace {
 // std::vector and have only 1-byte guaranteed alignment, so the weight load
 // is unaligned; the throughput cost of loadu vs load is zero on Haswell+ when
 // the address actually is aligned, which it usually is once kIn ≥ 32.
+// Can the dense SIMD kernel below handle an input width of kIn? The narrow
+// 1024x2-16-32 net has layers too small to fill one vector; those dispatch to
+// the scalar twins (see affine_clipped_relu / _sparse further down).
+constexpr bool dense_simd_ok(int kIn) {
+#if defined(__AVX512BW__) && !defined(ECLIPSE_NO_AVX512)
+    return kIn % 64 == 0;
+#elif defined(__AVX2__)
+    return kIn % 32 == 0;
+#elif defined(__ARM_NEON)
+    return kIn % 16 == 0;
+#else
+    return true;   // the "SIMD" kernel is already the scalar loop
+#endif
+}
+constexpr bool sparse_simd_ok(int kIn, int kOut) {
+#if defined(__AVX2__)
+    return kIn % 32 == 0 && kOut % 32 == 0;
+#else
+    (void) kIn; (void) kOut;
+    return true;
+#endif
+}
+
 template <int kIn, int kOut>
-void affine_clipped_relu(const std::uint8_t* in,
+void affine_clipped_relu_simd(const std::uint8_t* in,
                          const std::int8_t*  w,        // [kOut, kIn]
                          const std::int32_t* b,        // [kOut]
                          std::uint8_t*       out) noexcept {
@@ -520,7 +543,7 @@ void affine_clipped_relu(const std::uint8_t* in,
 // (same integer sum; int32 accumulation never saturates), at a fraction of the
 // arithmetic and weight-memory traffic. `w_col` is column-major [kIn, kOut].
 template <int kIn, int kOut>
-void affine_clipped_relu_sparse(const std::uint8_t* in,
+void affine_clipped_relu_sparse_simd(const std::uint8_t* in,
                                 const std::int8_t*  w_col,    // [kIn, kOut]
                                 const std::int32_t* b,
                                 std::uint8_t*       out) noexcept {
@@ -586,6 +609,49 @@ void affine_clipped_relu_sparse(const std::uint8_t* in,
         out[o] = static_cast<std::uint8_t>(s);
     }
 #endif
+}
+
+template <int kIn, int kOut>
+void affine_clipped_relu_scalar(const std::uint8_t* in, const std::int8_t* w,
+                                const std::int32_t* b, std::uint8_t* out) noexcept {
+    for (int o = 0; o < kOut; ++o) {
+        std::int32_t sum = b[o];
+        const std::int8_t* wo = w + o * kIn;
+        for (int i = 0; i < kIn; ++i)
+            sum += static_cast<std::int32_t>(wo[i]) * static_cast<std::int32_t>(in[i]);
+        sum >>= kWeightShift;
+        out[o] = static_cast<std::uint8_t>(std::clamp<std::int32_t>(sum, 0, kFtQuant));
+    }
+}
+
+template <int kIn, int kOut>
+void affine_clipped_relu_sparse_scalar(const std::uint8_t* in, const std::int8_t* w_col,
+                                       const std::int32_t* b, std::uint8_t* out) noexcept {
+    std::int32_t acc[kOut];
+    for (int o = 0; o < kOut; ++o) acc[o] = b[o];
+    for (int i = 0; i < kIn; ++i) {
+        const int v = in[i];
+        if (v == 0) continue;
+        const std::int8_t* wc = w_col + static_cast<std::size_t>(i) * kOut;
+        for (int o = 0; o < kOut; ++o) acc[o] += v * static_cast<std::int32_t>(wc[o]);
+    }
+    for (int o = 0; o < kOut; ++o)
+        out[o] = static_cast<std::uint8_t>(std::clamp<std::int32_t>(acc[o] >> kWeightShift, 0, kFtQuant));
+}
+
+// Dispatchers: SIMD when the shape fits the vector width, scalar otherwise.
+template <int kIn, int kOut>
+void affine_clipped_relu(const std::uint8_t* in, const std::int8_t* w,
+                         const std::int32_t* b, std::uint8_t* out) noexcept {
+    if constexpr (dense_simd_ok(kIn)) affine_clipped_relu_simd<kIn, kOut>(in, w, b, out);
+    else                              affine_clipped_relu_scalar<kIn, kOut>(in, w, b, out);
+}
+
+template <int kIn, int kOut>
+void affine_clipped_relu_sparse(const std::uint8_t* in, const std::int8_t* w_col,
+                                const std::int32_t* b, std::uint8_t* out) noexcept {
+    if constexpr (sparse_simd_ok(kIn, kOut)) affine_clipped_relu_sparse_simd<kIn, kOut>(in, w_col, b, out);
+    else                                     affine_clipped_relu_sparse_scalar<kIn, kOut>(in, w_col, b, out);
 }
 
 #if defined(__AVX2__)
@@ -872,12 +938,15 @@ void evaluate_batch(const Accumulator* accs, const Color* stms, Score* scores, i
 
     // 3. Batched L2 Layer
 #if defined(__AVX2__)
-    affine_clipped_relu_batch<kL1OutSize, kL2OutSize>(l1_scratch, g_l2_w.data(), g_l2_b.data(), l2_scratch, n);
-#else
-    for (int b = 0; b < n; ++b) {
-        affine_clipped_relu<kL1OutSize, kL2OutSize>(&l1_scratch[b * kL1OutSize], g_l2_w.data(), g_l2_b.data(), &l2_scratch[b * kL2OutSize]);
-    }
+    if constexpr (dense_simd_ok(kL1OutSize)) {
+        affine_clipped_relu_batch<kL1OutSize, kL2OutSize>(l1_scratch, g_l2_w.data(), g_l2_b.data(), l2_scratch, n);
+    } else
 #endif
+    {
+        for (int b = 0; b < n; ++b) {
+            affine_clipped_relu<kL1OutSize, kL2OutSize>(&l1_scratch[b * kL1OutSize], g_l2_w.data(), g_l2_b.data(), &l2_scratch[b * kL2OutSize]);
+        }
+    }
 
     // 4. Final L3 and Score Calculation (single output: raw logit -> cp)
     for (int b = 0; b < n; ++b) {
