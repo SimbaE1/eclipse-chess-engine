@@ -320,6 +320,7 @@ void cmd_go(const std::vector<std::string>& tok) {
     // we may spend based on side_to_move. The /30 + 0.8*inc formula is a
     // placeholder - real time management lands later.
     int  movestogo = 30;
+    bool movestogo_given = false;
     int  wtime = 0, btime = 0, winc = 0, binc = 0;
     bool have_tc = false;
 
@@ -336,7 +337,7 @@ void cmd_go(const std::vector<std::string>& tok) {
         else if (t == "btime")    { btime = take();     have_tc = true; }
         else if (t == "winc")     { winc  = take(); }
         else if (t == "binc")     { binc  = take(); }
-        else if (t == "movestogo"){ movestogo = std::max(1, take()); }
+        else if (t == "movestogo"){ movestogo = std::max(1, take()); movestogo_given = true; }
         else if (t == "ponder")    limits.ponder = true;
         else if (t == "perft") {
             const int depth = take();
@@ -379,48 +380,25 @@ void cmd_go(const std::vector<std::string>& tok) {
         // keeps us from starving the next move in a long endgame.
         const auto root = policy::get_root_info(g_pos);
         const int  mlh_our_moves = static_cast<int>(root.mlh_plies / 2.0f);
-        // Floor of 40 (was 20, was 8, was 5): never plan to spend more than
-        // ~1/40 of the clock on a routine move. The floor matters when the MLH
-        // head UNDER-predicts how long the game will last: it then reports few
-        // moves remaining, the divisor collapses to the floor, and we budget
-        // that fraction of the clock EVERY move.
+        // Divisor = how many more of OUR moves this clock has to cover. Without
+        // the optional policy net the MLH estimate is a fixed 60 plies (30 of
+        // our moves), so the clamp floor decides it in practice.
         //
-        // The soft budget remain/D + 0.8*inc drives the clock to an equilibrium
-        // of D*0.2*inc, where each move spends exactly the increment and the
-        // clock holds flat. Higher D => smaller per-move spend (faster play) AND
-        // a higher resting clock (more safety). D=8 => 12.5%/move, bled to flag
-        // (2026-06-18 vs SF lvl5). D=20 => ~5%/move, rests at only 60s @ +15s.
-        // D=40 => ~2.5%/move and rests at ~120s @ +15s: noticeably faster moves
-        // and a comfortable cushion, while an accurate (larger) MLH estimate can
-        // still spend a bit more early. Upper clamp 60 caps the richest case.
-        const int  divisor = std::clamp(mlh_our_moves, 40, 60);
+        // History: from 2026-06-21 to 2026-12 this was a floor of 40 plus an
+        // early-game cap of 1.5x the increment, added while chasing "time
+        // losses" that turned out to be a stack-overflow CRASH (fixed in
+        // e1b7624, kMaxSearchPly + 16 MB thread stacks), not overspending. The
+        // cap left the bot finishing 30+5 games with ~85% of its clock unused
+        // (opponents at ~30s), and also bound SPRT TCs (60+0.6 -> 0.9s/move).
+        // Removed in favour of a plain remain/D + 3/4 inc budget; the hard
+        // ceiling and the low-clock no-flag clamp below are kept.
+        int divisor = std::clamp(mlh_our_moves, 40, 60);
+        if (movestogo_given) divisor = std::clamp(movestogo + 1, 2, divisor);
 
-        limits.time_ms = remain / divisor + inc * 4 / 5;
+        limits.time_ms = remain / divisor + inc * 3 / 4;
 
-        // Flat early-game cap. The remain/divisor term is ~proportional to the
-        // clock (divisor sits pinned near its floor for most of a game), so the
-        // soft budget is LARGEST early and decays as the clock drains — the
-        // front-loaded "logarithmic" curve where the opening costs the most. By
-        // design it drains 600s->~120s spending well over the increment per move
-        // early, which both wastes time on non-critical opening moves and is what
-        // bled won games to a flag. Clamp the routine per-move spend to a small
-        // multiple of the increment so the early game is FLAT instead of
-        // front-loaded: with +inc we can sustain ~inc/move indefinitely, so a
-        // routine move spends ~1.5x that and the clock drains gently and evenly.
-        // Critical moves still extend up to the hard ceiling (kHardBudgetMult x
-        // soft) below. Increment-only lever: in sudden-death (inc==0) there is no
-        // sustainable rate, so keep the pure remain/divisor policy. The low-clock
-        // equilibrium (clock resting at ~0.2*divisor*inc, spending exactly the
-        // increment) sits below this cap, so the no-flag behaviour is unchanged.
-        constexpr int kEarlySoftIncMultNum = 3;  // 3/2 = 1.5x the increment
-        constexpr int kEarlySoftIncMultDen = 2;
-        if (inc > 0) {
-            const int early_soft_cap = inc * kEarlySoftIncMultNum / kEarlySoftIncMultDen;
-            if (limits.time_ms > early_soft_cap) limits.time_ms = early_soft_cap;
-        }
-
-        // Safety: never burn more than 1/3 of remaining time on one move.
-        const int safety_cap = remain / 3;
+        // Safety: never plan more than 1/4 of remaining time for one move.
+        const int safety_cap = remain / 4;
         if (limits.time_ms > safety_cap) limits.time_ms = safety_cap;
 
         // Hard wall-clock ceiling for the WHOLE move (every phase combined),
@@ -441,12 +419,13 @@ void cmd_go(const std::vector<std::string>& tok) {
         // from 600s to 0 while the opponent played ~12s/move (real loss
         // G0woH69l: Eclipse averaged ~20.6s/move and flagged). Tying the
         // ceiling to the soft budget means a hard move costs at most
-        // ~kHardBudgetMult x a routine move and scales DOWN with the clock, so
+        // ~2.5x a routine move and scales DOWN with the clock, so
         // the per-move spend can never run away. remain/3 is kept only as an
         // absolute backstop that the soft-multiple is normally far below.
         constexpr int kLatencyMarginMs = 300;
-        constexpr int kHardBudgetMult  = 2;   // a critical move may cost up to 2x a routine one
-        const int hard_from_soft = static_cast<int>(limits.time_ms) * kHardBudgetMult;
+        // A critical move may cost up to 2.5x a routine one (was 2x while the
+        // routine budget was capped at 1.5x inc).
+        const int hard_from_soft = static_cast<int>(limits.time_ms) * 5 / 2;
         const int hard_cap = std::min({hard_from_soft, safety_cap, remain - kLatencyMarginMs});
         limits.hard_limit_ms = std::max(1, hard_cap);
 
