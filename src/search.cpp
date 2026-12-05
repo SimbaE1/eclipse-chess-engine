@@ -70,6 +70,25 @@ constexpr std::int64_t kMinTimeForDeepDetectionMs = 3000;
 // visits can override it if deeper search there disagrees with AB's read.
 constexpr int kTacticSeedVisits = 8;
 
+// Final score line, printed just before every searched `bestmove`. MCTS only
+// emits `info depth ... score` once per second of its own phase, so on short
+// or AB-heavy moves (most moves after ~move 20 at 60+0.6..180+1.8) the GUI got
+// NO score: cutechess recorded none, its resign/draw adjudication never fired,
+// and lichess-bot's draw offers had nothing to read. `s` is from the side to
+// move. Real mates are reported as `mate N`; TB wins/losses stay large cp.
+void print_final_info(int depth, Score s, const std::vector<Move>& pv, std::int64_t nodes,
+                      std::chrono::steady_clock::time_point t0) {
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    std::cout << "info depth " << std::max(1, depth) << " seldepth " << std::max(1, depth);
+    if (s >= kMateScore - 256)         std::cout << " score mate " << (kMateScore - s + 1) / 2;
+    else if (s <= -(kMateScore - 256)) std::cout << " score mate -" << (kMateScore + s) / 2;
+    else                               std::cout << " score cp " << s;
+    std::cout << " nodes " << nodes << " time " << ms << " pv";
+    for (const Move m : pv) std::cout << ' ' << m.to_uci();
+    std::cout << std::endl;
+}
+
 // Mate scores always override regardless of margin. They are objective truth
 // (within AB's search depth) and validation cannot disprove them.
 bool is_mate_score(Score s) noexcept {
@@ -288,6 +307,7 @@ std::int64_t SearchInfo::ms_until_hard_deadline() const noexcept {
 Move search(Position& pos, SearchInfo& info) {
     info.nodes_searched.store(0, std::memory_order_relaxed);
     info.start_time     = std::chrono::steady_clock::now();
+    const auto search_t0 = info.start_time;  // start_time is reset by extensions
     // Turn the hard ceiling into a single absolute deadline. Every phase below
     // clamps its budget to info.ms_until_hard_deadline(), and time_up() trips
     // once we pass it, so the total wall time for the move can never exceed
@@ -368,6 +388,9 @@ Move search(Position& pos, SearchInfo& info) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     }
                 }
+                const Score tb_cp = (rb.wdl == syzygy::kTbWin)  ?  kTbWinScore
+                                  : (rb.wdl == syzygy::kTbLoss) ? -kTbWinScore : Score{0};
+                if (!info.silent) print_final_info(1, tb_cp, {tb_move}, 0, search_t0);
                 std::cout << "bestmove " << tb_move.to_uci() << std::endl;
                 return tb_move;
             }
@@ -823,7 +846,37 @@ Move search(Position& pos, SearchInfo& info) {
     // save_to_cache() nulls the root.
     const Move ponder_move = mcts_search.get_ponder_move_after(info.best_move);
 
+    // Full line for the final info (lichess !eval / analysis show the pv).
+    // AB decides almost every move (AbOverrideQMargin -2.0), so prefer its TT
+    // line after the played move; fall back to MCTS's most-visited chain when
+    // the TT line is shorter (TT overwritten, or MCTS's own move was played).
+    std::vector<Move> final_pv;
+    if (info.best_move != MoveNone && !info.silent) {
+        constexpr int kPvLen = 16;
+        Position after = pos;
+        StateInfo pv_st;
+        after.do_move(info.best_move, pv_st);
+        std::vector<Move> tail = ab::pv_from_tt(after, kPvLen - 1);
+        std::vector<Move> mtail = mcts_search.get_pv_after(info.best_move, kPvLen - 1);
+        const bool ab_played = ab_result.move == info.best_move && ab_result.reached_d > 0;
+        if (!ab_played ? !mtail.empty() : (tail.size() < 3 && mtail.size() > tail.size()))
+            tail = std::move(mtail);
+        final_pv.push_back(info.best_move);
+        final_pv.insert(final_pv.end(), tail.begin(), tail.end());
+    }
+
     mcts_search.save_to_cache();  // preserve subtree for tree reuse next move
+
+    if (info.best_move != MoveNone && !info.silent) {
+        // AB decides almost every move (AbOverrideQMargin -2.0): when the played
+        // move is AB's, its score/depth is the one that counts.
+        const bool ab_pick = ab_result.move == info.best_move && ab_result.reached_d > 0;
+        print_final_info(ab_pick ? ab_result.reached_d : mcts_search.reached_depth(),
+                         ab_pick ? ab_result.score : info.best_score, final_pv,
+                         info.nodes_searched.load(std::memory_order_relaxed) +
+                             (ab_pick ? static_cast<std::int64_t>(ab_result.nodes) : 0),
+                         search_t0);
+    }
 
     if (info.best_move == MoveNone) {
         // Should only happen if the root has no legal moves (game already

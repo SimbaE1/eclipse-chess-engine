@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <thread>
 
+#include "ab.hpp"
 #include "check.hpp"
 #include "movegen.hpp"
 #include "position.hpp"
@@ -131,6 +132,17 @@ int main() {
         }
         ECLIPSE_CHECK(mated);       // reached checkmate, not a draw/stalemate
         ECLIPSE_CHECK(ply <= 40);   // KQvK mates in well under 20 full moves
+    }
+
+    // ── AB alone on a TB-range root still returns a move ─────────────────
+    // ab::find_best_move used to short-circuit the ROOT on its WDL probe and
+    // return MoveNone (hit whenever search()'s DTZ root probe failed first).
+    {
+        Position p;
+        p.set_from_fen(kKQvK);
+        const ab::Result r = ab::find_best_move(p, 64, 200);
+        ECLIPSE_CHECK(r.move != MoveNone);
+        ECLIPSE_CHECK(is_legal(p, r.move));
     }
 
     return eclipse::test::summarize("syzygy");

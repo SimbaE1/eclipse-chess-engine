@@ -214,5 +214,28 @@ int main() {
         }
     }
 
+    // AB must return a move for a root that is already deep in the TT. The
+    // Nov-2026 bot build cut off on the root's own TT entry (stored by the
+    // previous search, two plies down its line) and returned MoveNone on ~9%
+    // of moves, so the engine played them without AB.
+    {
+        Position p;
+        p.set_from_fen("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4");
+        const ab::Result first = ab::find_best_move(p, 64, 1500);
+        ECLIPSE_CHECK(first.move != MoveNone);
+        const std::vector<Move> pv = ab::pv_from_tt(p, 3);
+        ECLIPSE_CHECK(pv.size() >= 2);
+        if (pv.size() >= 2) {
+            Position q = p;
+            StateInfo s1, s2;
+            q.do_move(pv[0], s1);
+            q.do_move(pv[1], s2);
+            // Tiny budget: far shallower than the TT entry the first search left.
+            const ab::Result again = ab::find_best_move(q, 64, 30);
+            ECLIPSE_CHECK(again.move != MoveNone);
+            ECLIPSE_CHECK(is_legal(q, again.move));
+        }
+    }
+
     return eclipse::test::summarize("search");
 }

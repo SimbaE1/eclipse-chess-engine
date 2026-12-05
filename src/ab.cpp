@@ -403,8 +403,9 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
     // static eval rather than overflow the stack.
     if (ply >= kMaxSearchPly) return evaluate(pos);
 
-    // Fifty-move rule.
-    if (pos.halfmove_clock() >= 100) return kDraw;
+    // Fifty-move rule. Not at the root: the game is still on (it's a claim),
+    // and a root early-out returns no move.
+    if (ply > 0 && pos.halfmove_clock() >= 100) return kDraw;
 
     // Repetition detection: walk backwards through the key path by 2 (same
     // side to move) up to halfmove_clock steps.  A single prior occurrence
@@ -458,7 +459,10 @@ Score negamax(Position& pos, int depth, Score alpha, Score beta, int ply,
     }
 
     // Syzygy tablebase probe: short-circuit interior nodes once all pieces fit.
-    if (syzygy::is_enabled() && excluded == MoveNone &&
+    // Never at the root (ply 0): it returns a score with no move, so a TB-range
+    // root (search()'s DTZ root probe failed, e.g. a 6-man WDL file without its
+    // DTZ) left find_best_move with MoveNone and the move went out AB-less.
+    if (ply > 0 && syzygy::is_enabled() && excluded == MoveNone &&
         pos.castling_rights() == NoCastling &&
         static_cast<unsigned>(popcount(pos.occupied())) <= syzygy::max_pieces()) {
         const unsigned wdl = syzygy::probe_wdl(pos);
@@ -862,6 +866,10 @@ std::vector<Move> extract_pv_from_tt(Position pos, int max_len) {
 
 }  // namespace
 
+std::vector<Move> pv_from_tt(const Position& pos, int max_len) {
+    return extract_pv_from_tt(pos, max_len);
+}
+
 // One iterative-deepening worker loop. `start_depth` lets Lazy-SMP helper
 // threads begin a ply ahead of the main worker so they fill the shared TT with
 // different subtrees instead of duplicating the main line. Best move from each
@@ -905,6 +913,12 @@ static Result id_search(Position& pos, int max_depth, SearchCtx& ctx, int start_
         }
 
         if (ctx.aborted) break;
+        // A root that returned without searching a move (any early-out that
+        // leaves out_best unset) must not erase the move an earlier depth
+        // found. In the Nov-2026 bot build a root TT cutoff did exactly this on
+        // ~9% of moves (the root was already in the TT, deeper, from the
+        // previous search), so AB reported MoveNone and MCTS played unchecked.
+        if (best_at_d == MoveNone) continue;
 
         // Search-driven time extension. A depth that changes the root move, or
         // that drops the score, is a depth that has just told us the previous

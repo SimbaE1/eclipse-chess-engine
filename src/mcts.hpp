@@ -248,6 +248,9 @@ public:
     // Returns the most-visited reply to `best_move` in the current tree.
     // Must be called before save_to_cache() (which nulls the root).
     Move get_ponder_move_after(Move best_move) const;
+    // Most-visited line after root move `first` (excluding it), up to max_len
+    // plies. Must be called before save_to_cache(), which detaches the root.
+    std::vector<Move> get_pv_after(Move first, int max_len) const;
     // Deepest ply actually visited this run() call. For search.cpp's
     // end-of-phase MCTS stats line (kept separate from AB's own depth/nodes/nps).
     int reached_depth() const { return max_depth_seen.load(std::memory_order_relaxed); }

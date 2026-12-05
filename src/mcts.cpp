@@ -735,6 +735,25 @@ Move MCTS::get_ponder_move_after(Move best_move) const {
     return MoveNone;
 }
 
+std::vector<Move> MCTS::get_pv_after(Move first, int max_len) const {
+    std::vector<Move> pv;
+    if (!root) return pv;
+    const Node* node = nullptr;
+    for (const auto& child : root->children)
+        if (child->move == first) { node = child.get(); break; }
+    while (node && static_cast<int>(pv.size()) < max_len &&
+           node->is_expanded.load(std::memory_order_acquire)) {
+        const Node* best = nullptr;
+        for (const auto& c : node->children)
+            if (!best || c->N.load(std::memory_order_relaxed) > best->N.load(std::memory_order_relaxed))
+                best = c.get();
+        if (!best || best->N.load(std::memory_order_relaxed) == 0) break;
+        pv.push_back(best->move);
+        node = best;
+    }
+    return pv;
+}
+
 void MCTS::log_search_summary(const Node& chosen, std::int32_t chosen_visits) const {
     // End-of-search diagnostic: top-5 root children sorted by visit count.
     // Lets the operator see whether the chosen move dominated by a wide

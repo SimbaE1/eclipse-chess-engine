@@ -12,6 +12,10 @@
 
 namespace eclipse::ab {
 
+// Principal variation from `pos`, read by following the shared TT's best
+// moves (stops at a miss or an illegal/stale entry). For UCI `pv` output.
+std::vector<Move> pv_from_tt(const Position& pos, int max_len);
+
 struct Result {
     Move  move       = MoveNone;
     Score score      = 0;            // from root side-to-move's perspective
