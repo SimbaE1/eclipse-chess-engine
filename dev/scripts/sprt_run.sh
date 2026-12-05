@@ -32,7 +32,11 @@
 #   -N "ARGS"    extra setoptions for the NEW side only
 #   -O "ARGS"    extra setoptions for the OLD side only
 #   -l LABEL     run-directory suffix, e.g. -l net_narrow_vs_wide
+#   SPRT_FIXED=1 env: fixed-length match of -g games, no SPRT stop
 #   -s           smoke test: 4 games at st=0.15, no SPRT (verifies wiring)
+#   -P NEWSPEC   with -Q: when the run ends, promote NEWSPEC into ./eclipse-latest if new won
+#   -Q OLDSPEC   and OLDSPEC is the current best (SPEC = COMMIT:wide|narrow:NET, see
+#                dev/scripts/build_best.sh; the PGO build runs in the background)
 #
 # Output lands in dev/sprt_runs/<timestamp>[_LABEL]/ (games.pgn + log.txt).
 # The directory is gitignored; keep the log line with the final LLR/Elo when
@@ -73,13 +77,15 @@ NEW_EXTRA=""
 OLD_EXTRA=""
 LABEL=""
 SMOKE=0
+PROMOTE_NEW=""
+PROMOTE_OLD=""
 
 usage() { sed -n '2,39p' "$0"; exit 1; }
 
 [[ $# -lt 2 ]] && usage
 NEW="$1"; OLD="$2"; shift 2
 
-while getopts "t:0:1:g:c:T:A:n:M:x:N:O:l:s" opt; do
+while getopts "t:0:1:g:c:T:A:n:M:x:N:O:l:sP:Q:" opt; do
     case $opt in
         t) TC="$OPTARG" ;;
         0) ELO0="$OPTARG" ;;
@@ -95,6 +101,8 @@ while getopts "t:0:1:g:c:T:A:n:M:x:N:O:l:s" opt; do
         O) OLD_EXTRA="$OPTARG" ;;
         l) LABEL="$OPTARG" ;;
         s) SMOKE=1 ;;
+        P) PROMOTE_NEW="$OPTARG" ;;
+        Q) PROMOTE_OLD="$OPTARG" ;;
         *) usage ;;
     esac
 done
@@ -169,6 +177,11 @@ COMMON_OPTS+=($EXTRA)
 
 MODE_ARGS=(-sprt elo0="$ELO0" elo1="$ELO1" alpha=0.05 beta=0.05
            -games 2 -rounds $((MAXGAMES / 2)))
+if [[ -n "${SPRT_FIXED:-}" ]]; then
+    # SPRT_FIXED=1: plain fixed-length match (all -g games, no early stop), for
+    # measuring a large gap: an SPRT would stop after ~30 games with a wide error bar.
+    MODE_ARGS=(-games 2 -rounds $((MAXGAMES / 2)))
+fi
 if [[ $SMOKE -eq 1 ]]; then
     # Fixed 150ms/move, 4 games, no SPRT: just prove the plumbing works.
     COMMON_OPTS=("${COMMON_OPTS[@]/tc=$TC/st=0.15}")
@@ -249,3 +262,9 @@ ${SPRT_DRYRUN:+echo} cutechess-cli \
     -ratinginterval 10 \
     -pgnout "$OUT/games.pgn" \
     2>&1 | tee "$OUT/log.txt"
+
+# Keep ./eclipse-latest current: promote the new side if it beat the current best (-P/-Q).
+if [[ -n "$PROMOTE_NEW" && -n "$PROMOTE_OLD" && $SMOKE -eq 0 && -z "${SPRT_DRYRUN:-}" ]]; then
+    nohup bash "$REPO/dev/scripts/build_best.sh" promote "$OUT/log.txt" "$PROMOTE_NEW" "$PROMOTE_OLD" \
+        >/dev/null 2>&1 </dev/null &
+fi

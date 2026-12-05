@@ -42,3 +42,8 @@ dev/sprt_runs/
 
 # Stockfish game-analysis runs (local only)
 dev/sf_analysis/
+
+# always-best dev build (dev/scripts/build_best.sh)
+/eclipse-latest
+/eclipse-latest.tmp
+/dev/best/
