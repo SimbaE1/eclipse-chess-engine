@@ -187,20 +187,38 @@ bool Position::set_from_fen(std::string_view fen) {
     // Field 3: castling availability.
     // Supports both standard ("KQkq") and Chess960 file-letter notation ("AHah").
     castling_ = NoCastling;
+    // X-FEN: K/Q/k/q mean the OUTERMOST rook on that side of the king, which
+    // in Chess960 need not be on the a/h file (e.g. rooks on b1/g1). Taking
+    // them as a1/h1/a8/h8 pointed castling at an empty or wrong square. In
+    // standard chess the outermost rook is the a/h rook, so nothing changes
+    // there; with no rook found we keep the a/h square as before.
+    auto outer_rook = [&](Color col, bool kingside) -> Square {
+        const Rank   r   = col == White ? Rank1 : Rank8;
+        const Square def = make_square(kingside ? FileH : FileA, r);
+        if (pieces(col, King) == 0) return def;
+        const Square k = king_square(col);
+        if (rank_of(k) != r) return def;
+        const int step = kingside ? -1 : 1;
+        for (int f = kingside ? FileH : FileA; f != int(file_of(k)); f += step) {
+            const Square sq = make_square(File(f), r);
+            if (piece_on(sq) == make_piece(col, Rook)) return sq;
+        }
+        return def;
+    };
     if (tok[2] != "-") {
         for (char c : tok[2]) {
             if (c == 'K') {
                 castling_ |= WhiteKingside;
-                castling_rook_sq_[WhiteKingside] = H1;
+                castling_rook_sq_[WhiteKingside] = outer_rook(White, true);
             } else if (c == 'Q') {
                 castling_ |= WhiteQueenside;
-                castling_rook_sq_[WhiteQueenside] = A1;
+                castling_rook_sq_[WhiteQueenside] = outer_rook(White, false);
             } else if (c == 'k') {
                 castling_ |= BlackKingside;
-                castling_rook_sq_[BlackKingside] = H8;
+                castling_rook_sq_[BlackKingside] = outer_rook(Black, true);
             } else if (c == 'q') {
                 castling_ |= BlackQueenside;
-                castling_rook_sq_[BlackQueenside] = A8;
+                castling_rook_sq_[BlackQueenside] = outer_rook(Black, false);
             } else if (c >= 'A' && c <= 'H') {
                 // Chess960: white rook on that file. Determine side by comparing
                 // rook file to the white king's file.

@@ -62,6 +62,14 @@ const Case kCases[] = {
     {"r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", 2,     2079},
     {"r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", 3,    89890},
     {"r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", 4,  3894594},
+
+    // Chess960 X-FEN: K/Q/k/q mean the outermost rook on that side of the
+    // king (here e- and g-file rooks), not a/h. The parser used to assume
+    // a1/h1/a8/h8, which broke ~38% of 960 start positions (8950 here).
+    // Shredder-FEN spelling of the same position must agree. Counts from
+    // python-chess.
+    {"bqnnrkrb/pppppppp/8/8/8/8/PPPPPPPP/BQNNRKRB w KQkq - 0 1", 3,    10238},
+    {"bqnnrkrb/pppppppp/8/8/8/8/PPPPPPPP/BQNNRKRB w GEge - 0 1", 3,    10238},
 };
 
 }  // namespace
