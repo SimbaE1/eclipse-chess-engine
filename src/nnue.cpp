@@ -33,9 +33,10 @@ namespace {
 //   uint32  magic            (kMagic; bumped to 0xECCC0003 for HalfKAv2)
 //   uint32  version          (kVersion)
 //   uint32  ft_in_features   (must equal kFtNumFeatures = 45056)
-//   uint32  ft_out           (must equal kFtOutSize = 1024, per perspective)
-//   uint32  l1_out           (must equal kL1OutSize = 512)
-//   uint32  l2_out           (must equal kL2OutSize = 128)
+//   uint32  ft_out           (must equal kFtOutSize, per perspective)
+//   uint32  l1_out           (must equal kL1OutSize)
+//   uint32  l2_out           (must equal kL2OutSize)
+//   (narrow default 1024/16/32, -DECLIPSE_WIDE_NET 2048/1024/256)
 //   uint32  l3_out           (must equal kL3OutSize = 1)
 //   float   output_cp_per_unit   - centipawns per real-unit of L3 output;
 //                                  see kOutputCpDivisor explanation below
@@ -191,6 +192,11 @@ bool load(const std::string& path) {
                      "(file %u-%u-%u-%u-%u, expected %d-%d-%d-%d-%d)\n",
                      ft_in, ft_out, l1_out, l2_out, l3_out,
                      kFtNumFeatures, kFtOutSize, kL1OutSize, kL2OutSize, kL3OutSize);
+        std::fprintf(stderr,
+                     "info string this build takes %s nets; rebuild with "
+                     "-DECLIPSE_WIDE_NET=%s for this file\n",
+                     kFtOutSize == 1024 ? "narrow (v1.3.0+)" : "wide (v1.0-v1.2)",
+                     kFtOutSize == 1024 ? "ON" : "OFF");
         return false;
     }
 

@@ -20,6 +20,10 @@ option(ECLIPSE_SANITIZERS "Enable ASan + UBSan in Debug builds" OFF)
 option(ECLIPSE_WERROR "Treat warnings as errors" OFF)
 option(ECLIPSE_BUILD_TESTS "Build the unit-test suite" ON)
 option(ECLIPSE_LTO "Enable link-time optimization for optimized builds" ON)
+option(ECLIPSE_WIDE_NET "Build for the wide 2048x2-1024-256 nets (v1.0-v1.2) instead of narrow 1024x2-16-32" OFF)
+if(ECLIPSE_WIDE_NET)
+    add_compile_definitions(ECLIPSE_WIDE_NET)
+endif()
 
 # Link-time (interprocedural) optimization. Lets the compiler inline the hot
 # NNUE / movegen / PUCT helpers across translation units. Eval is integer SIMD

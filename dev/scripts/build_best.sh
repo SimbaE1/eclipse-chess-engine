@@ -56,6 +56,11 @@ build(){
   # bake in the net + a traceable version string
   ver="-dev+$short"; [ "$a" = narrow ] && ver="$ver-narrow"
   sed -i '' -E "s|(kDefaultEvalFile +=) \"[^\"]*\"|\1 \"$n\"|; s|(kEngineVersion += \"[^\"]*)\"|\1$ver\"|" $WT/src/uci.cpp
+  # v1.3.0+ source is narrow by default with an ECLIPSE_WIDE_NET option; older commits are wide
+  # and get the narrow constants patched in. Each sed is a no-op on the source it doesn't fit.
+  if [ "$a" = wide ]; then
+    sed -i '' -E 's/^(option\(ECLIPSE_WIDE_NET .*) OFF\)$/\1 ON)/' $WT/CMakeLists.txt
+  fi
   if [ "$a" = narrow ]; then
     sed -i '' -E 's/(constexpr int kFtOutSize = )2048;/\11024;/' $WT/src/accumulator.hpp
     sed -i '' -E 's/(constexpr int kL1OutSize += )1024;/\116;/; s/(constexpr int kL2OutSize += )256;/\132;/' $WT/src/nnue.hpp

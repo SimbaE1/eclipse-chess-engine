@@ -16,7 +16,15 @@ namespace eclipse::nnue {
 // Per-perspective hidden width of the feature transformer. Must stay in sync
 // with the constant referenced from nnue.cpp + the .nnue file header; the
 // loader cross-checks it at load time.
+//
+// Two shapes are supported (one per build):
+//   narrow (default, v1.3.0+): 1024x2-16-32
+//   wide   (-DECLIPSE_WIDE_NET=ON, the v1.0-v1.2 nets): 2048x2-1024-256
+#ifdef ECLIPSE_WIDE_NET
 constexpr int kFtOutSize = 2048;
+#else
+constexpr int kFtOutSize = 1024;
+#endif
 
 // One accumulator per perspective. The two perspectives share weights but are
 // indexed differently (king-relative + own/opp color), so we keep them as

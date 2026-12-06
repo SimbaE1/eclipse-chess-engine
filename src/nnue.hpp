@@ -42,9 +42,14 @@ namespace eclipse::nnue {
 // ---- Architecture constants ------------------------------------------------
 // kFtOutSize is defined in accumulator.hpp.
 
-constexpr int kL1InSize         = 2 * kFtOutSize; // = 4096
+constexpr int kL1InSize         = 2 * kFtOutSize;
+#ifdef ECLIPSE_WIDE_NET
 constexpr int kL1OutSize        = 1024;
 constexpr int kL2OutSize        = 256;
+#else
+constexpr int kL1OutSize        = 16;
+constexpr int kL2OutSize        = 32;
+#endif
 constexpr int kL3OutSize        = 1;
 
 constexpr int kFtKingSquares    = 64;

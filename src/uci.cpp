@@ -134,7 +134,7 @@ void cmd_uci() {
               << "option name MctsHash type spin default 64 min 1 max 65536\n"
               << "option name MctsTreeMB type spin default 8192 min 16 max 262144\n"
               << "option name OverrideMargin type spin default 50 min 0 max 1000\n"
-              << "option name AbThreads type spin default 1 min 0 max 128\n"
+              << "option name AbThreads type spin default 3 min 0 max 128\n"
               << "option name Cpuct type string default 1.70\n"
               << "option name FpuOffset type string default 0.20\n"
               << "option name PolicyDepth type spin default 2 min -1 max 64\n"
@@ -187,12 +187,14 @@ void cmd_setoption(const std::vector<std::string>& tok) {
     } else if (name == "Threads") {
         const int n = std::atoi(value.c_str());
         g_search_info.threads = std::clamp(n, 1, 128);
-        // Derived AbThreads default: ~1 AB (Lazy-SMP) thread per 4 total,
-        // floor, min 1. So 4 threads -> 1 AB / 3 MCTS (unchanged), 8 -> 2 AB /
-        // 6 MCTS, etc. Only applied while the user hasn't set AbThreads
-        // explicitly; an explicit AbThreads always wins regardless of order.
+        // Derived AbThreads default: ~3 AB (Lazy-SMP) threads per 4 total,
+        // floor, min 1. So 8 threads -> 6 AB / 2 MCTS, 4 -> 3 / 1, 2 -> 1 / 1.
+        // AB decides the move (AbOverrideQMargin -2.0), and 6-of-8 beat 2-of-8
+        // by +108 +/- 38 Elo (189 games, 60+0.6, 2026-12-04). Only applied while
+        // the user hasn't set AbThreads explicitly; an explicit AbThreads
+        // always wins regardless of order.
         if (!g_ab_threads_explicit)
-            g_search_info.ab_threads = std::max(1, g_search_info.threads / 4);
+            g_search_info.ab_threads = std::max(1, g_search_info.threads * 3 / 4);
     } else if (name == "Hash") {
         g_tt.resize(std::atoi(value.c_str()));
     } else if (name == "MctsHash") {
@@ -497,6 +499,9 @@ void loop() {
     // still wins -- both loaders just overwrite whatever loaded here.
     nnue::load(kDefaultEvalFile);
     syzygy::init(kDefaultSyzygyPath);
+    // Same 3-in-4 split the Threads handler derives, for a GUI that never
+    // sends Threads (default 4 -> 3 AB / 1 MCTS; matches the advertised default).
+    g_search_info.ab_threads = std::max(1, g_search_info.threads * 3 / 4);
     // The node pool is unbounded until a budget is set, so a GUI that never
     // sends MctsTreeMB must still get the advertised default. It is set high on
     // purpose: at 512 MiB the cap starved long searches (SPRT -2.8 +/- 8.4), and
