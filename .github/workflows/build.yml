@@ -81,10 +81,12 @@ jobs:
         run: |
           ver="${{ github.event.release.tag_name || inputs.tag }}"
           [ -n "$ver" ] || ver="dev-${GITHUB_SHA::7}"
+          # a release ships the net on its own page; dev builds point at NET_TAG
+          case "$ver" in dev-*) nettag="$NET_TAG" ;; *) nettag="$ver" ;; esac
           name="eclipse-$ver-${{ matrix.target }}"
           mkdir "$name"
           cp build/src/eclipse LICENSE "$name/"
-          sed -e "s/@NET_FILE@/$NET_FILE/g" -e "s/@NET_TAG@/$NET_TAG/g" .github/BINARY_README.txt > "$name/README.txt"
+          sed -e "s/@NET_FILE@/$NET_FILE/g" -e "s/@NET_TAG@/$nettag/g" .github/BINARY_README.txt > "$name/README.txt"
           tar czf "$name.tar.gz" "$name"
           echo "file=$name.tar.gz" >> "$GITHUB_OUTPUT"
 
@@ -151,10 +153,12 @@ jobs:
         run: |
           ver="${{ github.event.release.tag_name || inputs.tag }}"
           [ -n "$ver" ] || ver="dev-${GITHUB_SHA::7}"
+          # a release ships the net on its own page; dev builds point at NET_TAG
+          case "$ver" in dev-*) nettag="$NET_TAG" ;; *) nettag="$ver" ;; esac
           name="eclipse-$ver-${{ matrix.target }}"
           mkdir "$name"
           cp build/src/eclipse.exe LICENSE "$name/"
-          sed -e "s/@NET_FILE@/$NET_FILE/g" -e "s/@NET_TAG@/$NET_TAG/g" .github/BINARY_README.txt | sed 's/$/\r/' > "$name/README.txt"
+          sed -e "s/@NET_FILE@/$NET_FILE/g" -e "s/@NET_TAG@/$nettag/g" .github/BINARY_README.txt | sed 's/$/\r/' > "$name/README.txt"
           zip -r "$name.zip" "$name"
           echo "file=$name.zip" >> "$GITHUB_OUTPUT"
 

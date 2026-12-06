@@ -95,7 +95,7 @@ The build is Release with `-march=native` (tuned for your CPU) by default.
 ## 4. Get the neural network
 
 The trained NNUE weights ship as a **GitHub Release** asset (~92 MB, too big for
-the repo). The current net is `eclipse_v11_narrow.nnue` from **v1.3.0**. Save it as
+the repo). The current net is `eclipse_v11_narrow.nnue` from **v1.3.1** (the same net as v1.3.0). Save it as
 `data/eclipse.nnue` and point the `EvalFile` option at it.
 
 > **Nets and builds must match.** From v1.3.0 the default build takes the
@@ -112,7 +112,7 @@ the repo). The current net is `eclipse_v11_narrow.nnue` from **v1.3.0**. Save it
 With the [GitHub CLI](https://cli.github.com/):
 
 ```bash
-gh release download v1.3.0 --pattern '*.nnue' -D data/
+gh release download v1.3.1 --pattern '*.nnue' -D data/
 mv data/eclipse_v11_narrow.nnue data/eclipse.nnue
 ```
 

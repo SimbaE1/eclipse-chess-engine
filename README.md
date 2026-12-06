@@ -13,9 +13,10 @@ Lichess bot.
 > — challenge it to a rated or casual game.
 > *(Runs 8 threads — 6 alpha-beta + 2 MCTS — on an iMac Pro, 5-piece Syzygy, ponder + PGO.)*
 
-> **Status:** v1.3.0 (December 2026). v1.2.0 was rated about 2200–2300 on Lichess
-> (rapid ~2300, classical ~2250, blitz ~2170 in November 2026); v1.3.0 beat it
-> by a wide margin head-to-head and its Lichess rating is still settling. UCI, multi-threaded search, pondering,
+> **Status:** v1.3.1 (December 2026): prebuilt binaries for macOS, Linux and
+> Windows. Its engine and net play exactly like v1.3.0, which beat v1.2.0 86–1–13
+> head-to-head (+436 Elo); on Lichess that took the bot from about 2300 to about
+> 2420 rapid within a day. UCI, multi-threaded search, pondering,
 > Syzygy tablebases and Chess960 all work. Strength is still climbing as the
 > network improves; see the [releases](https://github.com/SimbaE1/eclipse-chess-engine/releases)
 > for what changed in each version.
@@ -133,7 +134,7 @@ cmake --build build -j
 # -> build/src/eclipse
 
 # 4. download the neural net into data/
-gh release download v1.3.0 --pattern '*.nnue' -D data/
+gh release download v1.3.1 --pattern '*.nnue' -D data/
 mv data/eclipse_v11_narrow.nnue data/eclipse.nnue
 ```
 
