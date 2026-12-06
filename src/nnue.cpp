@@ -16,6 +16,9 @@
 #if defined(__AVX2__)
 #  include <immintrin.h>
 #endif
+#if defined(_WIN32)
+#  include <malloc.h>  // _aligned_malloc / _aligned_free (MSVC and MinGW)
+#endif
 #if defined(__ARM_NEON)
 #  include <arm_neon.h>
 #endif
@@ -110,7 +113,7 @@ void reset_state() noexcept {
     g_loaded = false;
     g_output_cp_per_unit = 410.0f;
     if (g_ft_w) {
-#if defined(_MSC_VER)
+#if defined(_WIN32)
         _aligned_free(g_ft_w);
 #else
         free(g_ft_w);
@@ -212,7 +215,7 @@ bool load(const std::string& path) {
     }
     
     g_ft_w_size = static_cast<std::size_t>(kFtNumFeatures) * kFtOutSize;
-#if defined(_MSC_VER)
+#if defined(_WIN32)
     g_ft_w = static_cast<std::int16_t*>(_aligned_malloc(g_ft_w_size * sizeof(std::int16_t), 64));
 #else
     if (posix_memalign(reinterpret_cast<void**>(&g_ft_w), 64, g_ft_w_size * sizeof(std::int16_t)) != 0) {

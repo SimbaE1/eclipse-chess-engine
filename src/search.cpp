@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "search.hpp"
 
+#include <cstdlib>
 #include <algorithm>
 #include <chrono>
 #include <iostream>
