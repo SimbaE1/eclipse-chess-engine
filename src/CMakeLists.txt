@@ -26,8 +26,11 @@ add_library(eclipse_core STATIC
     zobrist.cpp
 )
 target_include_directories(eclipse_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# BigThread (thread_util.hpp) calls pthreads directly; on MinGW that is
+# libwinpthread, which is only linked when asked for.
+find_package(Threads REQUIRED)
 target_link_libraries(eclipse_core
-    PUBLIC  eclipse_arch
+    PUBLIC  eclipse_arch Threads::Threads
     PRIVATE eclipse_warnings fathom)
 if(ECLIPSE_HAVE_ONNX)
     target_link_libraries(eclipse_core PRIVATE onnxruntime)
