@@ -9,18 +9,29 @@
 #include <vector>
 #include <iostream>
 #include <fstream>
+#include <filesystem>
+#include <memory>
+#ifdef ECLIPSE_HAVE_ONNX
 #include <onnxruntime_cxx_api.h>
 #ifdef __APPLE__
 #include <coreml_provider_factory.h>
+#endif
 #endif
 
 namespace eclipse::policy {
 
 namespace {
 
+#ifdef ECLIPSE_HAVE_ONNX
 Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "EclipsePolicy");
 Ort::SessionOptions session_options;
 std::unique_ptr<Ort::Session> session;
+#else
+// Built without ONNX Runtime: there is never a session, so every ONNX path
+// takes its no-session fallback (NNUE priors / neutral root info).
+struct NoSession {};
+std::unique_ptr<NoSession> session;
+#endif
 
 // Default to NNUE-derived priors; the ONNX path stays available for A/B and
 // can be re-enabled via the UCI `PolicyMode onnx` option.
@@ -34,12 +45,9 @@ const int kPolicySize = 1858;
 std::map<std::string, int> uci_to_idx;
 std::vector<std::string> idx_to_uci;
 
-#include <unistd.h>
-#include <limits.h>
-
-bool init_policy_map(const std::string& path) {
-    char cwd[PATH_MAX];
-    getcwd(cwd, sizeof(cwd));
+[[maybe_unused]] bool init_policy_map(const std::string& path) {
+    std::error_code ec;
+    const auto cwd = std::filesystem::current_path(ec).string();
     std::cout << "info string Trying to open policy map: " << path << " in " << cwd << std::endl;
     std::ifstream file(path);
     if (!file.is_open()) {
@@ -93,7 +101,7 @@ bool init_policy_map(const std::string& path) {
 // during early-game training (before move 8), so degraded gracefully - we
 // recover most of the policy quality this way without a search-side refactor.
 // True history threading can come as Phase 5.
-void tensorize(const Position& pos, float* input) {
+[[maybe_unused]] void tensorize(const Position& pos, float* input) {
     std::fill(input, input + kInputPlanes * kBoardSize * kBoardSize, 0.0f);
 
     const Color us   = pos.side_to_move();
@@ -159,6 +167,11 @@ void tensorize(const Position& pos, float* input) {
 } // namespace
 
 bool load(const std::string& path) {
+#ifndef ECLIPSE_HAVE_ONNX
+    std::cout << "info string PolicyFile ignored: this build has no ONNX Runtime "
+                 "(rebuild with -DECLIPSE_ONNX=ON): " << path << std::endl;
+    return false;
+#else
     std::cout << "info string Loading policy from: " << path << std::endl;
     try {
         // IntraOpNumThreads=1: critical for multi-threaded MCTS. Each MCTS
@@ -238,11 +251,16 @@ bool load(const std::string& path) {
         std::cerr << "Error loading policy net: " << e.what() << std::endl;
         return false;
     }
+#endif
 }
 
 RootInfo get_root_info(const Position& pos) {
     RootInfo result;  // defaults: 60 plies left, 0 cp
     if (!session) return result;
+#ifndef ECLIPSE_HAVE_ONNX
+    (void)pos;
+    return result;
+#else
 
     std::vector<float> input_tensor_values(1 * kInputPlanes * kBoardSize * kBoardSize);
     tensorize(pos, input_tensor_values.data());
@@ -277,6 +295,7 @@ RootInfo get_root_info(const Position& pos) {
     result.mlh_plies = std::clamp(mlh, 2.0f, 200.0f);
 
     return result;
+#endif
 }
 
 namespace {
@@ -375,6 +394,9 @@ std::map<Move, float> get_policy_onnx_impl(const Position& pos) {
         for (const Move m : moves) distribution[m] = prob;
         return distribution;
     }
+#ifndef ECLIPSE_HAVE_ONNX
+    return {};  // unreachable: no session without ONNX Runtime
+#else
 
     std::vector<float> input_tensor_values(1 * kInputPlanes * kBoardSize * kBoardSize);
     tensorize(pos, input_tensor_values.data());
@@ -454,6 +476,7 @@ std::map<Move, float> get_policy_onnx_impl(const Position& pos) {
     }
 
     return distribution;
+#endif
 }
 
 }  // namespace

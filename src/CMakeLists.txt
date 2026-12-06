@@ -28,7 +28,11 @@ add_library(eclipse_core STATIC
 target_include_directories(eclipse_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(eclipse_core
     PUBLIC  eclipse_arch
-    PRIVATE eclipse_warnings onnxruntime fathom)
+    PRIVATE eclipse_warnings fathom)
+if(ECLIPSE_HAVE_ONNX)
+    target_link_libraries(eclipse_core PRIVATE onnxruntime)
+    target_compile_definitions(eclipse_core PRIVATE ECLIPSE_HAVE_ONNX)
+endif()
 
 add_executable(eclipse main.cpp)
 target_link_libraries(eclipse

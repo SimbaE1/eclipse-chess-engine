@@ -101,23 +101,60 @@ elseif(ECLIPSE_PGO STREQUAL "use")
     endif()
 endif()
 
-# ONNX Runtime - locate via Homebrew so this works on both Intel
-# (/usr/local) and Apple Silicon (/opt/homebrew) Macs without hardcoding.
-# Honor a caller-provided ONNXRUNTIME_ROOT first for cross-builds.
-if(NOT ONNXRUNTIME_ROOT)
-    execute_process(
-        COMMAND brew --prefix onnxruntime
-        OUTPUT_VARIABLE ONNXRUNTIME_ROOT
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        RESULT_VARIABLE _eclipse_onnx_result)
-    if(NOT _eclipse_onnx_result EQUAL 0 OR NOT IS_DIRECTORY "${ONNXRUNTIME_ROOT}")
+# ONNX Runtime is only needed for the optional Lc0 policy net (UCI PolicyFile +
+# PolicyMode onnx). The default search uses NNUE-derived priors and never touches
+# it, so it is optional:
+#   AUTO (default): use it if found (ONNXRUNTIME_ROOT, else Homebrew), else build without
+#   ON:  require it        OFF: never use it (portable release binaries)
+set(ECLIPSE_ONNX "AUTO" CACHE STRING "Lc0 ONNX policy support: AUTO, ON or OFF")
+set_property(CACHE ECLIPSE_ONNX PROPERTY STRINGS AUTO ON OFF)
+set(ECLIPSE_HAVE_ONNX OFF)
+if(NOT ECLIPSE_ONNX STREQUAL "OFF")
+    # Locate via Homebrew so this works on both Intel (/usr/local) and Apple
+    # Silicon (/opt/homebrew) Macs. A caller-provided ONNXRUNTIME_ROOT wins.
+    if(NOT ONNXRUNTIME_ROOT)
+        execute_process(
+            COMMAND brew --prefix onnxruntime
+            OUTPUT_VARIABLE ONNXRUNTIME_ROOT
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _eclipse_onnx_result
+            ERROR_QUIET)
+        if(NOT _eclipse_onnx_result EQUAL 0)
+            set(ONNXRUNTIME_ROOT "")
+        endif()
+    endif()
+    if(ONNXRUNTIME_ROOT AND IS_DIRECTORY "${ONNXRUNTIME_ROOT}/include/onnxruntime")
+        set(ECLIPSE_HAVE_ONNX ON)
+        include_directories(${ONNXRUNTIME_ROOT}/include/onnxruntime)
+        link_directories(${ONNXRUNTIME_ROOT}/lib)
+        message(STATUS "ONNX Runtime: ${ONNXRUNTIME_ROOT} (Lc0 policy support on)")
+    elseif(ECLIPSE_ONNX STREQUAL "ON")
         message(FATAL_ERROR
-            "Could not locate onnxruntime. Install with `brew install onnxruntime` "
-            "or pass -DONNXRUNTIME_ROOT=/path/to/onnxruntime.")
+            "ECLIPSE_ONNX=ON but onnxruntime was not found. Install it with "
+            "`brew install onnxruntime` or pass -DONNXRUNTIME_ROOT=/path/to/onnxruntime.")
+    else()
+        message(STATUS "ONNX Runtime not found: building without Lc0 policy support "
+                       "(not used by default; the engine plays the same)")
     endif()
 endif()
-include_directories(${ONNXRUNTIME_ROOT}/include/onnxruntime)
-link_directories(${ONNXRUNTIME_ROOT}/lib)
+
+# Portable builds for releases: ECLIPSE_NATIVE_ARCH=OFF plus ECLIPSE_ARCH, e.g.
+# x86-64-v3 (AVX2), x86-64-v2 (any x86-64 from ~2009), or empty for the
+# compiler default. Ignored when ECLIPSE_NATIVE_ARCH is ON.
+set(ECLIPSE_ARCH "" CACHE STRING "-march value when ECLIPSE_NATIVE_ARCH=OFF")
+if(NOT ECLIPSE_NATIVE_ARCH AND ECLIPSE_ARCH)
+    target_compile_options(eclipse_arch INTERFACE -march=${ECLIPSE_ARCH})
+endif()
+
+# Self-contained binaries (no C++ runtime DLLs / libstdc++ version issues).
+option(ECLIPSE_STATIC_RUNTIME "Link the C++ runtime statically (release binaries)" OFF)
+if(ECLIPSE_STATIC_RUNTIME)
+    if(WIN32)
+        target_link_options(eclipse_arch INTERFACE -static)
+    elseif(NOT APPLE)
+        target_link_options(eclipse_arch INTERFACE -static-libstdc++ -static-libgcc)
+    endif()
+endif()
 
 add_subdirectory(src)
 
