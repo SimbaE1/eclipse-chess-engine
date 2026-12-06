@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(eclipse
-    VERSION 1.2.0
+    VERSION 1.3.0
     DESCRIPTION "Eclipse chess engine"
     LANGUAGES C CXX)
 

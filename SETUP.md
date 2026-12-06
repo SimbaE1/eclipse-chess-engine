@@ -81,9 +81,14 @@ The build is Release with `-march=native` (tuned for your CPU) by default.
 
 ## 4. Get the neural network
 
-The trained NNUE weights ship as a **GitHub Release** asset (~190 MB, too big for
-the repo). The current net is `eclipse_v10_mix20.nnue` from **v1.2.0**. Save it as
+The trained NNUE weights ship as a **GitHub Release** asset (~92 MB, too big for
+the repo). The current net is `eclipse_v11_narrow.nnue` from **v1.3.0**. Save it as
 `data/eclipse.nnue` and point the `EvalFile` option at it.
+
+> **Nets and builds must match.** From v1.3.0 the default build takes the
+> narrow 1024x2-16-32 nets. The wide nets from v1.0-v1.2 need a build
+> configured with `-DECLIPSE_WIDE_NET=ON`; loading the wrong kind prints
+> "arch mismatch" and the engine runs with no net.
 
 > **Always set `EvalFile`.** The engine's built-in default path is the
 > developer's own checkout, so on any other machine it starts with no net until
@@ -92,8 +97,8 @@ the repo). The current net is `eclipse_v10_mix20.nnue` from **v1.2.0**. Save it 
 With the [GitHub CLI](https://cli.github.com/):
 
 ```bash
-gh release download v1.2.0 --pattern '*.nnue' -D data/
-mv data/eclipse_v10_mix20.nnue data/eclipse.nnue
+gh release download v1.3.0 --pattern '*.nnue' -D data/
+mv data/eclipse_v11_narrow.nnue data/eclipse.nnue
 ```
 
 Without `gh`, download the latest `.nnue` from the

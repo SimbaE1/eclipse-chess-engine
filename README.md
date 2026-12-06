@@ -11,10 +11,11 @@ Lichess bot.
 
 > **▶ Play it right now on Lichess: [@EclipseBOT](https://lichess.org/@/EclipseBOT)**
 > — challenge it to a rated or casual game.
-> *(Runs 8 threads — 6 MCTS + 2 alpha-beta — on an iMac Pro, 5-piece Syzygy, ponder + PGO.)*
+> *(Runs 8 threads — 6 alpha-beta + 2 MCTS — on an iMac Pro, 5-piece Syzygy, ponder + PGO.)*
 
-> **Status:** v1.2.0. Rated about 2200–2300 on Lichess (rapid ~2300, classical
-> ~2250, blitz ~2170 as of November 2026). UCI, multi-threaded search, pondering,
+> **Status:** v1.3.0 (December 2026). v1.2.0 was rated about 2200–2300 on Lichess
+> (rapid ~2300, classical ~2250, blitz ~2170 in November 2026); v1.3.0 beat it
+> by a wide margin head-to-head and its Lichess rating is still settling. UCI, multi-threaded search, pondering,
 > Syzygy tablebases and Chess960 all work. Strength is still climbing as the
 > network improves; see the [releases](https://github.com/SimbaE1/eclipse-chess-engine/releases)
 > for what changed in each version.
@@ -64,8 +65,8 @@ cmake --build build -j
 # -> build/src/eclipse
 
 # 4. download the neural net into data/
-gh release download v1.2.0 --pattern '*.nnue' -D data/
-mv data/eclipse_v10_mix20.nnue data/eclipse.nnue
+gh release download v1.3.0 --pattern '*.nnue' -D data/
+mv data/eclipse_v11_narrow.nnue data/eclipse.nnue
 ```
 
 No `gh`? Grab the `.nnue` from the [releases page](https://github.com/SimbaE1/eclipse-chess-engine/releases/latest)
@@ -124,7 +125,7 @@ The settings you'll actually touch as a player:
 | Option | Default | What it does |
 |---|---|---|
 | `EvalFile` | — | Path to the `.nnue` net **(required)** |
-| `Threads` | 4 | **Total** search threads. About one in four goes to alpha-beta (`AbThreads`), the rest to MCTS. Set to your core count. |
+| `Threads` | 4 | **Total** search threads. About three in four go to alpha-beta (`AbThreads`), the rest to MCTS. Set to your core count. |
 | `Hash` | 256 | Alpha-beta transposition table (MB) |
 | `MctsTreeMB` | 8192 | Upper bound on the MCTS tree's memory (MB). Lower it on a small machine. |
 | `SyzygyPath` | — | Folder of Syzygy tablebases for perfect endgames |
