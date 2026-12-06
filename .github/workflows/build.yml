@@ -1,0 +1,180 @@
+# Build, test and package Eclipse for every platform.
+#
+#  - push / pull request: build + test + smoke-search on each target; the
+#    packages are kept as workflow artifacts (Actions tab -> run -> Artifacts).
+#  - release published, or "Run workflow" with a tag: the same, then the
+#    packages are attached to that GitHub release.
+#
+# Binaries are portable (no -march=native) and need no ONNX Runtime; the
+# optional Lc0 policy net is a build-from-source feature.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "tests/**", "extern/**", "CMakeLists.txt", ".github/workflows/build.yml"]
+  pull_request:
+    paths: ["src/**", "tests/**", "extern/**", "CMakeLists.txt", ".github/workflows/build.yml"]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach the binaries to (empty = just build)"
+        required: false
+        default: ""
+
+concurrency:
+  group: build-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  # Net used for the smoke test (and named in the packaged README).
+  NET_TAG: v1.3.0
+  NET_FILE: eclipse_v11_narrow.nnue
+
+jobs:
+  unix:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x86-64-avx2, os: ubuntu-22.04, arch: x86-64-v3 }
+          - { target: linux-x86-64,      os: ubuntu-22.04, arch: x86-64-v2 }
+          - { target: macos-arm64,       os: macos-15,     arch: "" }
+          - { target: macos-x86-64-avx2, os: macos-15-intel, arch: x86-64-v3 }
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          -DECLIPSE_NATIVE_ARCH=OFF -DECLIPSE_ARCH="${{ matrix.arch }}"
+          -DECLIPSE_ONNX=OFF -DECLIPSE_STATIC_RUNTIME=ON
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Build
+        run: cmake --build build -j 4
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure --timeout 600
+
+      - name: Smoke test with the real net
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p smoke && cp build/src/eclipse smoke/
+          gh release download "$NET_TAG" -p "$NET_FILE" -D smoke
+          out=$(cd / && printf 'uci\nisready\nposition startpos\ngo depth 10\nquit\n' | "$GITHUB_WORKSPACE/smoke/eclipse" 2>&1)
+          echo "$out" | grep -E "NNUE|SIMD|ERROR|bestmove"
+          echo "$out" | grep -q "NNUE loaded"
+          echo "$out" | grep -q "^bestmove"
+          ! echo "$out" | grep -q "ERROR"
+
+      - name: Package
+        id: pkg
+        run: |
+          ver="${{ github.event.release.tag_name || inputs.tag }}"
+          [ -n "$ver" ] || ver="dev-${GITHUB_SHA::7}"
+          name="eclipse-$ver-${{ matrix.target }}"
+          mkdir "$name"
+          cp build/src/eclipse LICENSE "$name/"
+          sed -e "s/@NET_FILE@/$NET_FILE/g" -e "s/@NET_TAG@/$NET_TAG/g" .github/BINARY_README.txt > "$name/README.txt"
+          tar czf "$name.tar.gz" "$name"
+          echo "file=$name.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ steps.pkg.outputs.file }}
+
+  windows:
+    name: ${{ matrix.target }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: windows-x86-64-avx2, arch: x86-64-v3 }
+          - { target: windows-x86-64,      arch: x86-64-v2 }
+    defaults:
+      run: { shell: "msys2 {0}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja mingw-w64-clang-x86_64-lld zip
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          -DECLIPSE_NATIVE_ARCH=OFF -DECLIPSE_ARCH="${{ matrix.arch }}"
+          -DECLIPSE_ONNX=OFF -DECLIPSE_STATIC_RUNTIME=ON
+
+      - name: Build
+        run: cmake --build build -j 4
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure --timeout 600
+
+      - name: Check the .exe is self-contained
+        run: |
+          ldd build/src/eclipse.exe | tee deps.txt
+          ! grep -iE "clang64|libc\+\+|libunwind|winpthread" deps.txt
+
+      - name: Smoke test with the real net
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p smoke && cp build/src/eclipse.exe smoke/
+          gh release download "$NET_TAG" -p "$NET_FILE" -D smoke
+          out=$(printf 'uci\nisready\nposition startpos\ngo depth 10\nquit\n' | ./smoke/eclipse.exe 2>&1)
+          echo "$out" | grep -E "NNUE|SIMD|ERROR|bestmove"
+          echo "$out" | grep -q "NNUE loaded"
+          echo "$out" | grep -q "^bestmove"
+          ! echo "$out" | grep -q "ERROR"
+
+      - name: Package
+        id: pkg
+        run: |
+          ver="${{ github.event.release.tag_name || inputs.tag }}"
+          [ -n "$ver" ] || ver="dev-${GITHUB_SHA::7}"
+          name="eclipse-$ver-${{ matrix.target }}"
+          mkdir "$name"
+          cp build/src/eclipse.exe LICENSE "$name/"
+          sed -e "s/@NET_FILE@/$NET_FILE/g" -e "s/@NET_TAG@/$NET_TAG/g" .github/BINARY_README.txt | sed 's/$/\r/' > "$name/README.txt"
+          zip -r "$name.zip" "$name"
+          echo "file=$name.zip" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ steps.pkg.outputs.file }}
+
+  release:
+    name: Attach to release
+    needs: [unix, windows]
+    if: github.event_name == 'release' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          ls -l dist
+          gh release upload "$TAG" dist/* --clobber -R "$GITHUB_REPOSITORY"
