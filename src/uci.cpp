@@ -2,6 +2,7 @@
 #include "uci.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -23,6 +24,18 @@
 #include "tt.hpp"
 #include "zobrist.hpp"
 
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace eclipse::uci {
 
 namespace {
@@ -35,8 +48,15 @@ constexpr const char* kEngineAuthor  = "SimbaE11";
 // engine plays at full strength (net + tablebases) with zero setoption calls,
 // while still honouring an explicit EvalFile/SyzygyPath from the GUI (the
 // setoption handler below just overwrites whatever loaded here).
-constexpr const char* kDefaultEvalFile   = "/Users/ezra/eclipse-chess-engine/data/eclipse.nnue";
+// EvalFile has no fixed default path: "<auto>" means "look for the net next to
+// the engine" (see find_and_load_net below), so a downloaded binary with the
+// .nnue beside it, or a source checkout with data/eclipse.nnue, just works.
+constexpr const char* kAutoEvalFile      = "<auto>";
 constexpr const char* kDefaultSyzygyPath = "/Users/ezra/syzygy";
+
+// Release file names the auto-search also accepts, newest first, so a user who
+// downloaded the net and didn't rename it still gets it.
+constexpr const char* kNetNames[] = {"eclipse.nnue", "eclipse_v11_narrow.nnue"};
 
 Position    g_pos;
 SearchInfo  g_search_info;
@@ -127,7 +147,7 @@ Move parse_move(const std::string& s, Position& pos) {
 void cmd_uci() {
     std::cout << "id name " << kEngineName << ' ' << kEngineVersion << '\n'
               << "id author " << kEngineAuthor << '\n'
-              << "option name EvalFile type string default " << kDefaultEvalFile << '\n'
+              << "option name EvalFile type string default " << kAutoEvalFile << '\n'
               << "option name PolicyFile type string default <empty>\n"
               << "option name Threads type spin default 4 min 1 max 128\n"
               << "option name Hash type spin default 256 min 1 max 65536\n"
@@ -149,6 +169,78 @@ void cmd_uci() {
 }
 
 // `setoption name <name> value <value...>` - value tokens may run to EOL.
+// Path of the net currently loaded (empty when none), so a GUI re-sending the
+// same EvalFile doesn't reload 92 MB, and the no-net warning can say what failed.
+std::string g_eval_file;
+std::string g_eval_file_failed;
+
+std::filesystem::path executable_dir() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+#if defined(__APPLE__)
+    char buf[4096];
+    std::uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) == 0) {
+        const fs::path p = fs::weakly_canonical(fs::path(buf), ec);
+        if (!ec) return p.parent_path();
+    }
+#elif defined(_WIN32)
+    char buf[4096];
+    const DWORD n = GetModuleFileNameA(nullptr, buf, sizeof(buf));
+    if (n > 0 && n < sizeof(buf)) return fs::path(buf).parent_path();
+#else
+    const fs::path p = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec) return p.parent_path();
+#endif
+    return {};
+}
+
+void report_no_net() {
+    std::cout << "info string ERROR: no NNUE net loaded";
+    if (!g_eval_file_failed.empty())
+        std::cout << " (could not load '" << g_eval_file_failed << "')";
+    std::cout << ". Eclipse will play very weakly. Set the EvalFile option to the full path"
+                 " of your .nnue file; v1.3+ needs the narrow net (eclipse_v11_narrow.nnue),"
+                 " older wide nets give 'arch mismatch'." << std::endl;
+}
+
+bool load_net(const std::string& path) {
+    if (nnue::load(path)) {
+        g_eval_file = path;
+        g_eval_file_failed.clear();
+        return true;
+    }
+    g_eval_file.clear();
+    g_eval_file_failed = path;
+    return false;
+}
+
+// Search for the net in the places a user is likely to have put it: beside the
+// executable, in a data/ folder beside it or up to two levels above it (a
+// source checkout's build/src/eclipse -> data/), then the working directory.
+bool find_and_load_net() {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> dirs;
+    const fs::path exe = executable_dir();
+    if (!exe.empty()) {
+        dirs.push_back(exe);
+        dirs.push_back(exe / "data");
+        dirs.push_back(exe.parent_path() / "data");
+        dirs.push_back(exe.parent_path().parent_path() / "data");
+    }
+    dirs.push_back(fs::path("."));
+    dirs.push_back(fs::path("data"));
+    std::error_code ec;
+    for (const auto& d : dirs) {
+        for (const char* name : kNetNames) {
+            const fs::path p = d / name;
+            if (!fs::is_regular_file(p, ec)) continue;
+            if (load_net(p.string())) return true;
+        }
+    }
+    return false;
+}
+
 void cmd_setoption(const std::vector<std::string>& tok) {
     std::size_t i = 1;
     if (i >= tok.size() || tok[i] != "name") return;
@@ -168,8 +260,12 @@ void cmd_setoption(const std::vector<std::string>& tok) {
     }
 
     if (name == "EvalFile") {
-        if (value.empty() || value == "<empty>") return;
-        nnue::load(value);
+        if (value.empty() || value == "<empty>" || value == kAutoEvalFile) {
+            if (!nnue::is_loaded() && find_and_load_net()) eval_cache::clear();
+            return;
+        }
+        if (value == g_eval_file && nnue::is_loaded()) return;  // GUI re-sent the same file
+        if (!load_net(value)) report_no_net();
         eval_cache::clear();  // cached scores belong to the previous net
     } else if (name == "PolicyFile") {
         if (value.empty() || value == "<empty>") return;
@@ -320,6 +416,7 @@ void cmd_position(const std::vector<std::string>& tok) {
 }
 
 void cmd_go(const std::vector<std::string>& tok) {
+    if (!nnue::is_loaded()) report_no_net();
     SearchLimits limits;
     // Time-control parsing keeps wtime/btime/winc/binc and decides how much
     // we may spend based on side_to_move. The /30 + 0.8*inc formula is a
@@ -497,7 +594,10 @@ void loop() {
     // any setoption arrives (a GUI that never touches EvalFile/SyzygyPath
     // would otherwise search net-less/TB-less). A later explicit setoption
     // still wins -- both loaders just overwrite whatever loaded here.
-    nnue::load(kDefaultEvalFile);
+    if (!find_and_load_net()) {
+        std::cout << "info string No NNUE net found next to the engine; set the EvalFile"
+                     " option to your .nnue file" << std::endl;
+    }
     syzygy::init(kDefaultSyzygyPath);
     // Same 3-in-4 split the Threads handler derives, for a GUI that never
     // sends Threads (default 4 -> 3 AB / 1 MCTS; matches the advertised default).
