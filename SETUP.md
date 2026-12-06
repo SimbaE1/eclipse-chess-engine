@@ -11,15 +11,21 @@ plus optional tablebases. Budget ~5 minutes.
 
 ## 1. Install dependencies
 
-Eclipse needs **CMake ≥ 3.20** (build system), a **C++20 compiler**, and **ONNX
-Runtime**. ONNX Runtime only runs the optional Lc0 policy net (`PolicyFile`),
-which normal play doesn't use, but the engine links against it, so it's required
-to build.
+Eclipse needs **CMake ≥ 3.20** (build system) and a **C++20 compiler**.
+
+*Optional:* **ONNX Runtime** runs the experimental Lc0 policy net
+(`PolicyFile`), which normal play doesn't use. The build picks it up
+automatically if it's installed (`brew install onnxruntime`, or
+`-DONNXRUNTIME_ROOT=/path/to/onnxruntime`) and builds without it otherwise.
+
+> Don't want to build at all? From v1.3.1 the
+> [releases page](https://github.com/SimbaE1/eclipse-chess-engine/releases/latest)
+> has prebuilt engines for macOS, Linux and Windows.
 
 ### macOS (Homebrew)
 
 ```bash
-brew install cmake onnxruntime
+brew install cmake
 ```
 
 Xcode Command Line Tools provide the compiler (`xcode-select --install` if you
@@ -32,9 +38,16 @@ sudo apt update
 sudo apt install -y build-essential cmake git
 ```
 
-Install ONNX Runtime from the [official releases](https://github.com/microsoft/onnxruntime/releases)
-(grab a `onnxruntime-linux-x64-*.tgz`, extract it), then point CMake at it in
-step 3 with `-DONNXRUNTIME_ROOT=/path/to/onnxruntime`.
+### Windows
+
+Use [MSYS2](https://www.msys2.org/) (CLANG64 shell):
+
+```bash
+pacman -S git mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
+```
+
+then build with `cmake -S . -B build -G Ninja` in step 3. (Visual Studio/MSVC
+isn't supported.) WSL works too: follow the Linux steps.
 
 ---
 
@@ -63,7 +76,7 @@ cmake -S . -B build
 cmake --build build -j
 ```
 
-On Linux, if ONNX Runtime isn't auto-found:
+With the optional ONNX Runtime in a non-Homebrew location:
 
 ```bash
 cmake -S . -B build -DONNXRUNTIME_ROOT=/path/to/onnxruntime
@@ -90,9 +103,11 @@ the repo). The current net is `eclipse_v11_narrow.nnue` from **v1.3.0**. Save it
 > configured with `-DECLIPSE_WIDE_NET=ON`; loading the wrong kind prints
 > "arch mismatch" and the engine runs with no net.
 
-> **Always set `EvalFile`.** The engine's built-in default path is the
-> developer's own checkout, so on any other machine it starts with no net until
-> you set the option. Every GUI and the commands below do this explicitly.
+> **Finding the net.** With `EvalFile` left at its default (`<auto>`), Eclipse
+> looks for `eclipse.nnue` or `eclipse_v11_narrow.nnue` next to the program, in a
+> `data/` folder beside it, and in a source checkout's `data/` folder. Anywhere
+> else, set `EvalFile` to the file's full path. If no net loads, the engine
+> prints `info string ERROR: no NNUE net loaded` at every search.
 
 With the [GitHub CLI](https://cli.github.com/):
 

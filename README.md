@@ -38,17 +38,85 @@ Lichess bot.
 
 | Component | What it does |
 |---|---|
-| **NNUE value net** | HalfKAv2 architecture (`45056 → 2048×2 → 1024 → 256 → 1`), int8/int16 quantized with an incremental accumulator and AVX-512 / AVX2 / NEON SIMD. This is Eclipse's "judgement." |
+| **NNUE value net** | HalfKAv2 architecture (`45056 → 1024×2 → 16 → 32 → 1`, the "narrow" net; about 46M parameters, 92 MB), int8/int16 quantized with an incremental accumulator and AVX-512 / AVX2 / NEON SIMD. This is Eclipse's "judgement." |
 | **MCTS search** | Multi-threaded PUCT tree search explores the most promising lines — the source of its human-like, plan-oriented play. |
 | **Alpha-beta search** | A classical Lazy-SMP alpha-beta search (with SEE, qsearch, LMR and a shared transposition table) runs alongside MCTS on its own threads. When it finds a better root move than the tree, Eclipse plays the alpha-beta move. Neural intuition, tactical safety net. |
 | **Syzygy tablebases** | Optional; when the board is small enough, Eclipse plays endgames perfectly. |
+
+### How Eclipse picks a move
+
+Every time it's Eclipse's turn, this is what happens between the GUI (or Lichess)
+sending the position and Eclipse answering with a move:
+
+```mermaid
+flowchart TD
+    A["GUI or Lichess sends<br/>the position and the clocks"] --> B["Time manager<br/>sets a budget for this move<br/>and a hard deadline it can never pass"]
+    B --> C{"Few enough pieces<br/>for the tablebases?"}
+    C -- "yes" --> TB["Syzygy tablebases<br/>look up the perfect move"]
+    C -- "no" --> M & AB
+
+    subgraph S ["Both searches run at the same time"]
+        M["MCTS<br/>1 in 4 threads<br/>explores plans, many lines"]
+        AB["Alpha-beta<br/>3 in 4 threads<br/>calculates tactics deeply"]
+        N[("NNUE net<br/>'how good is this position?'")]
+        M -. "asks" .-> N
+        AB -. "asks" .-> N
+    end
+
+    M & AB --> R{"Compare the two answers.<br/>Has the score settled?"}
+    R -- "still changing,<br/>time left" --> X["Think a bit longer"]
+    X --> R
+    R -- "settled" --> P["Choose the move<br/>(alpha-beta has the final say)"]
+    P --> O["Play the move"]
+    TB --> O
+    O --> PO["Ponder: keep thinking on the<br/>opponent's time, then start again"]
+```
+
+- **MCTS** builds a tree of the most promising lines and is good at long-term plans.
+- **Alpha-beta** checks every reply to a fixed depth and is good at not missing tactics.
+- Both ask the **same neural net** to judge positions, so they share one sense of
+  what a good position looks like. When they disagree, Eclipse can spend extra time
+  to settle it, but never past the hard deadline, so it doesn't lose on time.
+
+### What the net sees
+
+```mermaid
+flowchart LR
+    B["The board<br/>(from each side's<br/>point of view)"] --> F["45,056 yes/no inputs<br/>'which piece is on which square,<br/>given where the king is'"]
+    F --> T["1,024 numbers per side<br/>updated a little each move,<br/>not recomputed"]
+    T --> L1["16"] --> L2["32"] --> V["One score<br/>e.g. +0.35 pawns"]
+```
+
+Only about 30 inputs are on in any position, and a move changes just 2 to 4 of
+them, which is why the net is fast enough to judge millions of positions a second
+(across all threads).
+
+### Where the net comes from
+
+```mermaid
+flowchart LR
+    G["Positions from<br/>Lichess games"] --> L["Scored by Stockfish<br/>(the training answers)"]
+    L --> Q["Filtered: keep quiet<br/>positions, drop duplicates"]
+    Q --> K["Trained on a GPU<br/>(Kaggle, PyTorch)"]
+    K --> C["Converted to a<br/>.nnue file"]
+    C --> SP["Tested: thousands of games<br/>against the current Eclipse"]
+    SP -- "stronger" --> R["Released"]
+    SP -- "not stronger" --> K
+```
 
 ---
 
 ## Quick start
 
-You'll build Eclipse from source (it's small and fast to build) and download the
-neural net (~190 MB) separately. Full step-by-step — including a clean Linux setup and
+**Easiest: download a prebuilt engine.** From v1.3.1, each
+[release](https://github.com/SimbaE1/eclipse-chess-engine/releases/latest) has
+ready-to-run builds for macOS (Apple Silicon / Intel), Linux and Windows. Unpack
+one, download the `.nnue` net from the same page into the same folder, and add
+the `eclipse` program to your chess GUI. Eclipse finds the net by itself when it
+sits next to the program.
+
+**Or build from source** (it's small and fast to build) and download the neural
+net (~92 MB) separately. Full step-by-step — including a clean Linux setup and
 troubleshooting — is in **[SETUP.md](SETUP.md)**.
 
 ```bash
@@ -57,7 +125,7 @@ git clone --recursive https://github.com/SimbaE1/eclipse-chess-engine.git
 cd eclipse-chess-engine
 
 # 2. install build dependencies (macOS / Homebrew)
-brew install cmake onnxruntime
+brew install cmake
 
 # 3. build
 cmake -S . -B build
