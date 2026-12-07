@@ -156,6 +156,24 @@ int feature_index(Square king_sq, Square piece_sq,
 bool is_loaded() noexcept { return g_loaded; }
 float output_cp_per_unit() noexcept { return g_output_cp_per_unit; }
 
+bool is_compatible(const std::string& path) noexcept {
+    try {
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return false;
+        std::uint32_t magic = 0, version = 0;
+        std::uint32_t ft_in = 0, ft_out = 0, l1_out = 0, l2_out = 0, l3_out = 0;
+        return read_pod(f, magic)  && magic == kMagic
+            && read_pod(f, version) && version == kVersion
+            && read_pod(f, ft_in)  && ft_in  == static_cast<std::uint32_t>(kFtNumFeatures)
+            && read_pod(f, ft_out) && ft_out == static_cast<std::uint32_t>(kFtOutSize)
+            && read_pod(f, l1_out) && l1_out == static_cast<std::uint32_t>(kL1OutSize)
+            && read_pod(f, l2_out) && l2_out == static_cast<std::uint32_t>(kL2OutSize)
+            && read_pod(f, l3_out) && l3_out == static_cast<std::uint32_t>(kL3OutSize);
+    } catch (...) {
+        return false;
+    }
+}
+
 bool load(const std::string& path) {
     reset_state();
 
