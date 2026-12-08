@@ -174,6 +174,8 @@ void cmd_uci() {
 // same EvalFile doesn't reload 92 MB, and the no-net warning can say what failed.
 std::string g_eval_file;
 std::string g_eval_file_failed;
+// A net the auto-search found but skipped as built for the other architecture.
+std::string g_eval_file_skipped;
 
 std::filesystem::path executable_dir() {
     namespace fs = std::filesystem;
@@ -200,6 +202,8 @@ void report_no_net() {
     std::cout << "info string ERROR: no NNUE net loaded";
     if (!g_eval_file_failed.empty())
         std::cout << " (could not load '" << g_eval_file_failed << "')";
+    else if (!g_eval_file_skipped.empty())
+        std::cout << " (skipped '" << g_eval_file_skipped << "': built for the other architecture)";
     std::cout << ". Eclipse will play very weakly. Set the EvalFile option to the full path"
                  " of your .nnue file; v1.3+ needs the narrow net (eclipse_v11_narrow.nnue),"
                  " older wide nets give 'arch mismatch'." << std::endl;
@@ -236,6 +240,16 @@ bool find_and_load_net() {
         for (const char* name : kNetNames) {
             const fs::path p = d / name;
             if (!fs::is_regular_file(p, ec)) continue;
+            // Skip nets built for the other architecture (e.g. an old wide
+            // data/eclipse.nnue next to a narrow build) without the loader's
+            // "arch mismatch" diagnostic: this is a guess, and a GUI that sets
+            // EvalFile right after would otherwise log a spurious failure on
+            // every engine start. cmd_go's report_no_net names the skipped
+            // file if no net ever loads.
+            if (!nnue::is_compatible(p.string())) {
+                if (g_eval_file_skipped.empty()) g_eval_file_skipped = p.string();
+                continue;
+            }
             if (load_net(p.string())) return true;
         }
     }
@@ -595,10 +609,9 @@ void loop() {
     // any setoption arrives (a GUI that never touches EvalFile/SyzygyPath
     // would otherwise search net-less/TB-less). A later explicit setoption
     // still wins -- both loaders just overwrite whatever loaded here.
-    if (!find_and_load_net()) {
-        std::cout << "info string No NNUE net found next to the engine; set the EvalFile"
-                     " option to your .nnue file" << std::endl;
-    }
+    // Silent on failure: a GUI usually sets EvalFile next, and cmd_go reports
+    // (via report_no_net) if a search starts with no net loaded.
+    find_and_load_net();
     syzygy::init(kDefaultSyzygyPath);
     // Same 3-in-4 split the Threads handler derives, for a GUI that never
     // sends Threads (default 4 -> 3 AB / 1 MCTS; matches the advertised default).

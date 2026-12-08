@@ -113,6 +113,12 @@ int feature_index(Square king_sq, Square piece_sq,
 // short read. Prints a diagnostic to stderr in all error paths.
 bool load(const std::string& path);
 
+// True if `path` opens and its header (magic, version, layer sizes) matches
+// this build. Reads only the header and prints nothing, so callers probing
+// candidate files can skip a mismatched one quietly. Leaves any loaded net
+// untouched.
+bool is_compatible(const std::string& path) noexcept;
+
 // True after a successful load. evaluate() must not be called otherwise.
 bool is_loaded() noexcept;
 
