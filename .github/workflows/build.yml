@@ -12,9 +12,9 @@ name: Build
 on:
   push:
     branches: [main]
-    paths: ["src/**", "tests/**", "extern/**", "CMakeLists.txt", ".github/workflows/build.yml"]
+    paths: ["src/**", "tests/**", "extern/**", "CMakeLists.txt", "scripts/pgo_build.sh", ".github/workflows/build.yml"]
   pull_request:
-    paths: ["src/**", "tests/**", "extern/**", "CMakeLists.txt", ".github/workflows/build.yml"]
+    paths: ["src/**", "tests/**", "extern/**", "CMakeLists.txt", "scripts/pgo_build.sh", ".github/workflows/build.yml"]
   release:
     types: [published]
   workflow_dispatch:
@@ -52,15 +52,37 @@ jobs:
       - uses: actions/checkout@v4
         with: { submodules: recursive }
 
-      - name: Configure
-        run: >
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          -DECLIPSE_NATIVE_ARCH=OFF -DECLIPSE_ARCH="${{ matrix.arch }}"
-          -DECLIPSE_ONNX=OFF -DECLIPSE_STATIC_RUNTIME=ON
-          -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+      - name: Download the net
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release download "$NET_TAG" -p "$NET_FILE" -D net
 
-      - name: Build
-        run: cmake --build build -j 4
+      # Linux PGO needs clang + llvm-profdata (+ lld for clang LTO); GCC stays the fallback.
+      - name: Install clang toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld llvm
+
+      # PGO (+8-12% nps measured 2026-12-07, #37): instrumented build -> workload with the
+      # real net -> optimized build. Evaluation is bit-identical; only speed changes.
+      # Any PGO failure falls back to the plain optimized build.
+      - name: Build (PGO, falls back to plain)
+        run: |
+          args="-DCMAKE_BUILD_TYPE=Release -DECLIPSE_NATIVE_ARCH=OFF -DECLIPSE_ARCH=${{ matrix.arch }} -DECLIPSE_ONNX=OFF -DECLIPSE_STATIC_RUNTIME=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"
+          pgo_env=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            pgo_env=(CC=clang CXX=clang++)
+            pgo_args="$args -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld"
+          else
+            pgo_args="$args"
+          fi
+          if env "${pgo_env[@]}" ECLIPSE_NET="$PWD/net/$NET_FILE" PGO_CMAKE_ARGS="$pgo_args" PGO_MOVETIME=3000 PGO_JOBS=4 \
+               bash scripts/pgo_build.sh; then
+            echo "PGO build OK"
+          else
+            echo "::warning::PGO build failed on ${{ matrix.target }}; shipping a plain optimized build"
+            rm -rf build
+            cmake -S . -B build $args
+            cmake --build build -j 4
+          fi
 
       - name: Unit tests
         run: ctest --test-dir build --output-on-failure --timeout 600
@@ -68,8 +90,7 @@ jobs:
       - name: Smoke test with the real net
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          mkdir -p smoke && cp build/src/eclipse smoke/
-          gh release download "$NET_TAG" -p "$NET_FILE" -D smoke
+          mkdir -p smoke && cp build/src/eclipse smoke/ && cp "net/$NET_FILE" smoke/
           out=$(cd / && printf 'uci\nisready\nposition startpos\ngo depth 10\nquit\n' | "$GITHUB_WORKSPACE/smoke/eclipse" 2>&1)
           echo "$out" | grep -E "NNUE|SIMD|ERROR|bestmove"
           echo "$out" | grep -q "NNUE loaded"
@@ -118,15 +139,28 @@ jobs:
             mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake
             mingw-w64-clang-x86_64-ninja mingw-w64-clang-x86_64-lld zip
 
-      - name: Configure
-        run: >
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-          -DECLIPSE_NATIVE_ARCH=OFF -DECLIPSE_ARCH="${{ matrix.arch }}"
-          -DECLIPSE_ONNX=OFF -DECLIPSE_STATIC_RUNTIME=ON
+      - name: Install llvm-profdata (for PGO)
+        run: |
+          pacman -S --noconfirm --needed mingw-w64-clang-x86_64-llvm-tools \
+            || pacman -S --noconfirm --needed mingw-w64-clang-x86_64-llvm || true
+          command -v llvm-profdata || echo "llvm-profdata not found: PGO will fall back"
 
-      - name: Build
-        run: cmake --build build -j 4
+      - name: Download the net
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release download "$NET_TAG" -p "$NET_FILE" -D net
+
+      - name: Build (PGO, falls back to plain)
+        run: |
+          args="-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DECLIPSE_NATIVE_ARCH=OFF -DECLIPSE_ARCH=${{ matrix.arch }} -DECLIPSE_ONNX=OFF -DECLIPSE_STATIC_RUNTIME=ON"
+          if ECLIPSE_NET="$PWD/net/$NET_FILE" PGO_CMAKE_ARGS="$args" PGO_MOVETIME=3000 PGO_JOBS=4 bash scripts/pgo_build.sh; then
+            echo "PGO build OK"
+          else
+            echo "::warning::PGO build failed on ${{ matrix.target }}; shipping a plain optimized build"
+            rm -rf build
+            cmake -S . -B build $args
+            cmake --build build -j 4
+          fi
 
       - name: Unit tests
         run: ctest --test-dir build --output-on-failure --timeout 600
@@ -140,8 +174,7 @@ jobs:
         shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          mkdir -p smoke && cp build/src/eclipse.exe smoke/
-          gh release download "$NET_TAG" -p "$NET_FILE" -D smoke
+          mkdir -p smoke && cp build/src/eclipse.exe smoke/ && cp "net/$NET_FILE" smoke/
           out=$(printf 'uci\nisready\nposition startpos\ngo depth 10\nquit\n' | ./smoke/eclipse.exe 2>&1)
           echo "$out" | grep -E "NNUE|SIMD|ERROR|bestmove"
           echo "$out" | grep -q "NNUE loaded"
